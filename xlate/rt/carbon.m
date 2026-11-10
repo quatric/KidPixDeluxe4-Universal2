@@ -327,10 +327,12 @@ static void sh_LMGetCurApName(PPC *c)
 {
 	static uint32_t name;
 	if (!name) {
-		static const char n[] = "AppleWorks 6";
+		NSString *s = NSBundle.mainBundle.infoDictionary[@"CFBundleExecutable"] ?: @"Application";
+		const char *n = s.UTF8String;
+		size_t len = strlen(n) > 31 ? 31 : strlen(n);
 		name = gcalloc(32);
-		*(uint8_t *)G(name) = (uint8_t)(sizeof n - 1);
-		memcpy(G(name + 1), n, sizeof n - 1);
+		*(uint8_t *)G(name) = (uint8_t)len;
+		memcpy(G(name + 1), n, len);
 	}
 	RET(name);
 }

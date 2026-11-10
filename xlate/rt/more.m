@@ -610,7 +610,48 @@ static void sh_CTab2Palette(PPC *c)
 	}
 }
 
+
+// ---- the rest -------------------------------------------------------------------------------------------
+
+// app-modal state for a window, and constraining one to the screen: the windows already behave
+static void sh_BeginAppModalStateForWindow(PPC *c) { RET_OK(c); }
+static void sh_EndAppModalStateForWindow(PPC *c) { RET_OK(c); }
+static void sh_ConstrainWindowToScreen(PPC *c) { RET_OK(c); }
+// DebugStr(ConstStr255Param): logged
+static void sh_DebugStr(PPC *c)
+{
+	uint32_t s = A(0);
+	ppc_log("DebugStr: %.*s", s ? LD8(s) : 0, s ? (const char *)G(s + 1) : "");
+}
+// Fix2Long(Fixed): rounded
+static void sh_Fix2Long(PPC *c) { RET((uint32_t)(((int32_t)A(0) + 0x8000) >> 16)); }
+static void sh_NMRemove(PPC *c) { RET_OK(c); }
+// NavCustomControl(context, selector, parms): the dialog does what it does
+static void sh_NavCustomControl(PPC *c) { RET_OK(c); }
+// NewWindow(storage, bounds, title, visible, procID, behind, goAwayFlag, refCon): as a color window
+static void sh_NewWindow(PPC *c) { RET(SHIM_CALL("NewCWindow", A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7))); }
+// QuitApplicationEventLoop: the game's own event loop ends on its own
+static void sh_QuitApplicationEventLoop(PPC *c) { (void)c; }
+// components the game registers from its resources and opens by Component: none
+static void sh_RegisterComponentResource(PPC *c) { RET(0); }
+static void sh_OpenComponent(PPC *c) { RET(0); }
+static void sh_SetQDGlobalsArrow(PPC *c) { (void)c; }
+// printing: the current printer and its resolution
+static void sh_PMSessionGetCurrentPrinter(PPC *c) { if (A(1)) ST32(A(1), 'PMPr'); RET_OK(c); }
+// PMPrinterGetPrinterResolution(printer, PMTag, PMResolution *): hRes and vRes (doubles)
+static void sh_PMPrinterGetPrinterResolution(PPC *c)
+{
+	if (A(2)) {
+		ST64(A(2), 0x4072c00000000000ull);       // 300.0
+		ST64(A(2) + 8, 0x4072c00000000000ull);
+	}
+	RET_OK(c);
+}
+
 static const ShimDef more_shims[] = {
+	S(BeginAppModalStateForWindow), S(EndAppModalStateForWindow), S(ConstrainWindowToScreen), S(DebugStr), S(Fix2Long),
+	S(NMRemove), S(NavCustomControl), S(NewWindow), S(QuitApplicationEventLoop), S(RegisterComponentResource), S(OpenComponent),
+	S(SetQDGlobalsArrow), S(PMSessionGetCurrentPrinter), S(PMPrinterGetPrinterResolution),
 	S(PBFlushVolSync), S(SetPt), S(FMGetFontFamilyName), S(ActivateWindow), S(ActiveNonFloatingWindow), S(SetEventMask),
 	S(IsMenuBarVisible), S(ShowMenuBar), S(HideMenuBar), S(FSSetCatalogInfo), S(HasDepth), S(SetDepth), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
 	S(NewPalette), S(DisposePalette), S(CTab2Palette),

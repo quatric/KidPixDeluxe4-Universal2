@@ -1356,7 +1356,76 @@ static void sh_TEDelete(PPC *c)
 	push_rec(e);
 }
 static void sh_TECopy(PPC *c) { TEng *e = TE(A(0)); if (e) te_copy(e); }
-static void sh_TEToScrap(PPC *c) { RET(0); }   // the private scrap is the system one
+static void sh_TEToScrap(PPC *c) { RET(0); }
+static void sh_TECut(PPC *c)
+{
+	TEng *e = TE(A(0));
+	if (!e)
+		return;
+	te_copy(e);
+	te_snapshot(e);
+	te_delete_sel(e);
+	if (e->autoview)
+		te_sel_view(e);
+	te_draw(e, NULL);
+	push_rec(e);
+}
+static void sh_TEPaste(PPC *c)
+{
+	TEng *e = TE(A(0));
+	if (!e)
+		return;
+	te_paste(e);
+	push_rec(e);
+}
+// TEScroll(dh, dv, TEHandle): the text moves by (dh, dv) in its view
+static void sh_TEScroll(PPC *c)
+{
+	TEng *e = TE(A(2));
+	if (!e)
+		return;
+	int dh = (int16_t)A(0), dv = (int16_t)A(1);
+	e->dest.left += dh, e->dest.right += dh;
+	e->dest.top += dv, e->dest.bottom += dv;
+	te_draw(e, NULL);
+	push_rec(e);
+}
+// TextEdit's private scrap is the system's: TEScrapHandle shows its text, TESetScrapLength puts it back
+static uint32_t te_scrap_h;
+static void sh_TEScrapHandle(PPC *c)
+{
+	void *t = NULL;
+	uint32_t n = 0;
+	if (!te_scrap_h)
+		te_scrap_h = NewHandleClearG(0);
+	if (scrap_get('TEXT', &t, &n)) {
+		HSetSize(te_scrap_h, n);
+		memcpy(G(HP(te_scrap_h)), t, n);
+		free(t);
+	} else
+		HSetSize(te_scrap_h, 0);
+	RET(te_scrap_h);
+}
+static void sh_TEGetScrapLength(PPC *c)
+{
+	void *t = NULL;
+	uint32_t n = 0;
+	if (scrap_get('TEXT', &t, &n))
+		free(t);
+	RET(n);
+}
+static void sh_TESetScrapLength(PPC *c)
+{
+	if (!te_scrap_h)
+		te_scrap_h = NewHandleClearG(0);
+	uint32_t n = A(0);
+	if (HSize(te_scrap_h) < n)
+		HSetSize(te_scrap_h, n);
+	scrap_put('TEXT', G(HP(te_scrap_h)), n);
+	HSetSize(te_scrap_h, n);
+}
+static void sh_TEFromScrap(PPC *c) { RET(0); }
+   // the private scrap is the system one
 static void sh_TEGetStyleScrapHandle(PPC *c)
 {
 	TEng *e = TE(A(0));
@@ -1481,7 +1550,7 @@ void te_idle_all(void)
 static const ShimDef teshims[] = {
 	S(TENew), S(TEStyleNew), S(TEDispose), S(TESetText), S(TEGetText), S(TECalText), S(TEUpdate), S(TEClick),
 	S(TEKey), S(TEIdle), S(TEActivate), S(TEDeactivate), S(TESetSelect), S(TEInsert), S(TEStyleInsert),
-	S(TEDelete), S(TECopy), S(TEToScrap), S(TEGetStyleScrapHandle), S(TEUseStyleScrap), S(TESetStyle),
+	S(TEDelete), S(TECopy), S(TECut), S(TEPaste), S(TEScroll), S(TEScrapHandle), S(TEGetScrapLength), S(TESetScrapLength), S(TEFromScrap), S(TEToScrap), S(TEGetStyleScrapHandle), S(TEUseStyleScrap), S(TESetStyle),
 	S(TEContinuousStyle), S(TEGetStyle), S(TEGetHeight), S(TEGetPoint), S(TESetAlignment), S(TESelView),
 	S(TEFeatureFlag),
 };

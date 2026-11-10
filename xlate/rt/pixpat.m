@@ -206,10 +206,30 @@ static void sh_DisposePixMap(PPC *c)
 	SHIM_CALL("DisposeHandle", h);
 }
 
+
+// FillCRgn(rgn, PixPatHandle): painted with the pattern as the pen's
+static void sh_FillCRgn(PPC *c)
+{
+	Port *p = qd_port;
+	if (!p)
+		return;
+	uint8_t pat[8];
+	memcpy(pat, p->pnPat, 8);
+	RGB16 fg = p->fg, bg = p->bg;
+	int mode = p->pnMode;
+	apply(p, A(1), 0);
+	p->pnMode = 8;   // patCopy
+	SHIM_CALL("PaintRgn", A(0));
+	memcpy(p->pnPat, pat, 8);
+	p->fg = fg;
+	p->bg = bg;
+	p->pnMode = mode;
+}
+
 static const ShimDef pixpatshims[] = {
 	S(NewPixPat), S(DisposePixPat), S(CopyPixPat), S(PixPatChanged), S(MakeRGBPat), S(GetPixPat), S(PenPixPat),
 	S(BackPixPat), S(SetPortPenPixPat), S(SetPortBackPixPat), S(SetPortFillPixPat), S(GetPortPenPixPat),
 	S(GetPortBackPixPat), S(GetPortFillPixPat), S(GetPattern), S(LMGetHiliteRGB), S(GetCPixel), S(GetPixBounds),
-	S(CopyPixMap), S(DisposePixMap),
+	S(CopyPixMap), S(DisposePixMap), S(FillCRgn),
 };
 REGISTER(pixpatshims)

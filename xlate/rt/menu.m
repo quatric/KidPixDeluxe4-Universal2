@@ -593,6 +593,50 @@ static void sh_DeleteMenuItem(PPC *c)
 	msync_(m);
 }
 static void sh_CountMenuItems(PPC *c) { Menu *m = M(A(0)); RET(m ? m->n : 0); }
+// CopyMenuItems(srcMenu, firstItem, numItems, dstMenu, insertAfterItem)
+static void sh_CopyMenuItems(PPC *c)
+{
+	Menu *src = M(A(0)), *dst = M(A(3));
+	int first = (int16_t)A(1), n = (int)A(2), after = (int16_t)A(4);
+	if (!src || !dst || first < 1)
+		return RET((uint32_t)-50);
+	if (first + n - 1 > src->n)
+		n = src->n - first + 1;
+	if (n <= 0)
+		return RET_OK(c);
+	if (after < 0) after = 0;
+	if (after > dst->n) after = dst->n;
+	Item *copy = malloc(sizeof(Item) * (size_t)n);
+	memcpy(copy, src->items + first - 1, sizeof(Item) * (size_t)n);
+	if (dst->n + n > dst->cap) {
+		dst->cap = (dst->n + n) * 2;
+		dst->items = realloc(dst->items, sizeof(Item) * (size_t)dst->cap);
+	}
+	memmove(dst->items + after + n, dst->items + after, sizeof(Item) * (size_t)(dst->n - after));
+	memcpy(dst->items + after, copy, sizeof(Item) * (size_t)n);
+	dst->n += n;
+	free(copy);
+	msync_(dst);
+	dirty = 1;
+	RET_OK(c);
+}
+// GetMenuAttributes(menu, MenuAttributes *) / ChangeMenuAttributes(menu, set, clear): kept, for nothing
+static NSMutableDictionary<NSNumber *, NSNumber *> *menu_attrs;
+static void sh_GetMenuAttributes(PPC *c)
+{
+	if (A(1))
+		ST32(A(1), menu_attrs[@(A(0))].unsignedIntValue);
+	RET_OK(c);
+}
+static void sh_ChangeMenuAttributes(PPC *c)
+{
+	if (!menu_attrs)
+		menu_attrs = [NSMutableDictionary new];
+	uint32_t v = (menu_attrs[@(A(0))].unsignedIntValue | A(1)) & ~A(2);
+	menu_attrs[@(A(0))] = @(v);
+	RET_OK(c);
+}
+
 
 static int fontname_cmp(const void *a, const void *b)
 {
@@ -883,7 +927,7 @@ static void sh_CopyMenuTitleAsCFString(PPC *c)
 static const ShimDef menushims[] = {
 	S(GetMenu), S(NewMenu), S(GetMenuHandle), S(GetMCEntry), S(GetMenuID), S(InsertMenu), S(DeleteMenu), S(DisposeMenu),
 	S(GetMenuBar), S(SetMenuBar), S(GetNewMBar), S(DrawMenuBar), S(InvalMenuBar), S(HiliteMenu), S(FlashMenuBar), S(GetMBarHeight), S(ClearMenuBar),
-	S(AppendMenu), S(InsertMenuItem), S(DeleteMenuItem), S(CountMenuItems), S(AppendResMenu), S(InsertResMenu),
+	S(AppendMenu), S(CopyMenuItems), S(GetMenuAttributes), S(ChangeMenuAttributes), S(InsertMenuItem), S(DeleteMenuItem), S(CountMenuItems), S(AppendResMenu), S(InsertResMenu),
 	S(EnableMenuItem), S(DisableMenuItem), S(IsMenuItemEnabled), S(CheckMenuItem), S(SetItemMark), S(GetItemMark),
 	S(SetItemCmd), S(GetItemCmd), S(SetItemStyle), S(SetMenuItemText), S(GetMenuItemText), S(SetMenuItemCommandID),
 	S(GetMenuItemCommandID), S(EnableMenuCommand), S(DisableMenuCommand), S(IsMenuCommandEnabled), S(MenuSelect),

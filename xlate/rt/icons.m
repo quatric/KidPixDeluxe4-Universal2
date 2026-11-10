@@ -353,7 +353,27 @@ static void sh_PlotIconRef(PPC *c)
 	RET(0);
 }
 
-static const ShimDef iconshims[] = {
+
+// GetIcon(resID): an 'ICON' (32x32, 1 bit)
+static void sh_GetIcon(PPC *c) { RET(SHIM_CALL("GetResource", 'ICON', A(0))); }
+// PlotIcon(const Rect *, Handle): an 'ICON' handle's bits, black where set, into the current port
+static void sh_PlotIcon(PPC *c)
+{
+	Port *p = qd_port;
+	uint32_t h = A(1);
+	if (!p || !is_handle(h) || !HP(h) || HSize(h) < 128)
+		return;
+	uint32_t px[32 * 32];
+	const uint8_t *b = G(HP(h));
+	for (int y = 0; y < 32; y++)
+		for (int x = 0; x < 32; x++)
+			px[y * 32 + x] = (b[y * 4 + x / 8] >> (7 - (x & 7))) & 1 ? rgba(0, 0, 0, 255) : 0;
+	CGImageRef img = make_image(px, 32, 32);
+	qd_draw_image(p, img, RECT(A(0)));
+	CGImageRelease(img);
+}
+
+static const ShimDef iconshims[] = { S(GetIcon), S(PlotIcon),
 	S(GetCIcon), S(DisposeCIcon), S(PlotCIcon), S(PlotIconID), S(GetIconSuite), S(DisposeIconSuite),
 	S(PlotIconSuite), S(GetIconRef), S(RegisterIconRefFromResource), S(ReleaseIconRef), S(UnregisterIconRef),
 	S(PlotIconRef),

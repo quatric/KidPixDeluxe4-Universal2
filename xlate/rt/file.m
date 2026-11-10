@@ -1642,6 +1642,82 @@ static void sh_FSRefMakePath(PPC *c)
 	RET(0);
 }
 
+
+static void write_ref(uint32_t ref, NSString *p);
+
+// PBHOpenDenySync / PBHOpenRFDenySync: ioDenyModes (26) in place of ioPermssn; its low bits are the permission
+static void pb_open_deny(PPC *c, int rsrc)
+{
+	uint32_t pb = A(0);
+	uint8_t save = LD8(pb + 27);
+	ST8(pb + 27, save & 3);
+	pb_open(c, rsrc);
+	ST8(pb + 27, save);
+}
+static void sh_PBHOpenDenySync(PPC *c) { pb_open_deny(c, 0); }
+static void sh_PBHOpenRFDenySync(PPC *c) { pb_open_deny(c, 1); }
+
+// PBHCopyFileSync: source ioVRefNum 22, ioDirID 48, ioNamePtr 18; destination ioDstVRefNum 24, ioNewDirID 36,
+// ioNewName 28 (the folder, when not nil), ioCopyName 32 (a new name, when not nil)
+static void sh_PBHCopyFileSync(PPC *c)
+{
+	uint32_t pb = A(0);
+	NSString *src = hpb_path(pb);
+	uint32_t nn = LD32(pb + 28), cn = LD32(pb + 32);
+	NSString *dir = resolve((int16_t)LD16(pb + 24), (int32_t)LD32(pb + 36), nn ? G(nn + 1) : NULL, nn ? LD8(nn) : 0);
+	if (!src || !dir) {
+		ST16(pb + 16, (uint16_t)-43);
+		return RET((uint32_t)-43);
+	}
+	NSString *name = cn ? pstr_ns(cn) : src.lastPathComponent;
+	NSString *to = [dir stringByAppendingPathComponent:name];
+	int err = 0;
+	if ([NSFileManager.defaultManager fileExistsAtPath:to])
+		err = -48;   // dupFNErr
+	else if (![NSFileManager.defaultManager copyItemAtPath:src toPath:to error:NULL])
+		err = -36;
+	if (ppc_verbose)
+		ppc_log("fs: copy %s -> %s: %d", src.fileSystemRepresentation, to.fileSystemRepresentation, err);
+	ST16(pb + 16, (uint16_t)err);
+	RET((uint32_t)(int32_t)err);
+}
+
+// file locks: nothing to do
+static void sh_PBHSetFLockSync(PPC *c) { ST16(A(0) + 16, 0); RET(0); }
+static void sh_PBHRstFLockSync(PPC *c) { ST16(A(0) + 16, 0); RET(0); }
+
+// the Desktop database: Finder comments are not kept
+static void sh_PBDTGetPath(PPC *c) { ST16(A(0) + 24, 0x7ff0); ST16(A(0) + 16, 0); RET(0); }   // ioDTRefNum
+static void sh_PBDTOpenInform(PPC *c) { ST16(A(0) + 24, 0x7ff0); ST16(A(0) + 16, 0); RET(0); }
+static void sh_PBDTGetCommentSync(PPC *c) { ST32(A(0) + 36, 0); ST16(A(0) + 16, (uint16_t)-5012); RET((uint32_t)-5012); }   // afpItemNotFound
+static void sh_PBDTSetCommentSync(PPC *c) { ST16(A(0) + 16, 0); RET(0); }
+
+// volumes: no mounting or ejecting
+static void sh_PBVolumeMount(PPC *c) { RET((uint32_t)-50); }
+static void sh_PBUnmountVol(PPC *c) { ST16(A(0) + 16, (uint16_t)-47); RET((uint32_t)-47); }   // fBsyErr: the one volume stays
+
+// FSResolveAliasFileWithMountFlags(FSRef *, Boolean resolveAliasChains, Boolean *targetIsFolder, Boolean *wasAliased, flags):
+// symbolic links and Finder aliases, followed
+static void sh_FSResolveAliasFileWithMountFlags(PPC *c)
+{
+	char p[1024];
+	if (!fsref_path(A(0), p, sizeof p))
+		return RET((uint32_t)-43);
+	NSURL *u = [NSURL fileURLWithPath:@(p)];
+	NSNumber *alias = nil;
+	[u getResourceValue:&alias forKey:NSURLIsAliasFileKey error:NULL];
+	NSURL *t = alias.boolValue ? [NSURL URLByResolvingAliasFileAtURL:u options:NSURLBookmarkResolutionWithoutUI error:NULL] : nil;
+	BOOL dir = NO;
+	[NSFileManager.defaultManager fileExistsAtPath:(t ?: u).path isDirectory:&dir];
+	if (A(2))
+		ST8(A(2), dir);
+	if (A(3))
+		ST8(A(3), t != nil);
+	if (t)
+		write_ref(A(0), t.path);
+	RET(0);
+}
+
 static const ShimDef fileshims[] = {
 	S(FSMakeFSSpec), S(FSpMakeFSRef), S(FSMakeFSRefUnicode), S(FSCreateFileUnicode), S(FSDeleteObject),
 	S(FSGetDataForkName), S(FSpOpenDF), S(FSRead), S(FSWrite), S(FSClose), S(FSCloseFork), S(GetEOF), S(SetEOF),
@@ -1649,7 +1725,9 @@ static const ShimDef fileshims[] = {
 	S(FSpExchangeFiles), S(PBGetCatInfoSync), S(PBSetCatInfoSync), S(PBHGetVInfoSync), S(PBXGetVolInfoSync),
 	S(FlushVol), S(FindFolder), S(NewAlias), S(ResolveAlias), S(GetAliasInfo), S(HDelete), S(PBHGetFInfoSync), S(FSOpenFork), S(FSReadFork), S(FSWriteFork),
 	S(FSSetForkPosition), S(FSGetForkPosition), S(FSGetForkSize), S(FSSetForkSize), S(FSFlushFork), S(FSGetForkCBInfo),
-	S(PBHOpenDFSync), {"PBHOpenSync", sh_PBHOpenDFSync}, S(PBHOpenRFSync), S(PBCloseSync), S(PBGetFCBInfoSync), S(PBGetEOFSync), S(PBSetEOFSync), S(PBGetFPosSync), S(PBSetFPosSync), S(PBReadSync), S(PBWriteSync),
+	S(PBHOpenDFSync), S(PBHOpenDenySync), S(PBHOpenRFDenySync), S(PBHCopyFileSync), S(PBHSetFLockSync), S(PBHRstFLockSync),
+	S(PBDTGetPath), S(PBDTOpenInform), S(PBDTGetCommentSync), S(PBDTSetCommentSync), S(PBVolumeMount), S(PBUnmountVol),
+	S(FSResolveAliasFileWithMountFlags), {"PBHOpenSync", sh_PBHOpenDFSync}, S(PBHOpenRFSync), S(PBCloseSync), S(PBGetFCBInfoSync), S(PBGetEOFSync), S(PBSetEOFSync), S(PBGetFPosSync), S(PBSetFPosSync), S(PBReadSync), S(PBWriteSync),
 	S(PBReadAsync), S(PBWriteAsync), S(PBGetEOFAsync), S(PBSetEOFAsync), S(PBSetFPosAsync), S(PBReadForkSync),
 	S(PBWriteForkSync), S(PBSetForkPositionSync), S(PBGetForkSizeSync), S(PBSetForkSizeSync), S(PBReadForkAsync),
 	S(PBWriteForkAsync), S(PBSetForkPositionAsync), S(PBGetForkSizeAsync), S(PBSetForkSizeAsync), S(Allocate),

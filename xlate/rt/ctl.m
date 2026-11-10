@@ -1730,10 +1730,126 @@ static void sh_SizeControl(PPC *c)
 	}
 }
 
+
+// ---- the 32-bit and CFString variants, and the Create*Control calls ---------------------------------------
+
+static void clamp16_arg1(PPC *c)
+{
+	int32_t v = (int32_t)c->r[4];
+	c->r[4] = (uint32_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+static void sh_GetControl32BitValue(PPC *c) { sh_GetControlValue(c); }
+static void sh_GetControl32BitMinimum(PPC *c) { sh_GetControlMinimum(c); }
+static void sh_GetControl32BitMaximum(PPC *c) { sh_GetControlMaximum(c); }
+static void sh_SetControl32BitValue(PPC *c) { clamp16_arg1(c); sh_SetControlValue(c); }
+static void sh_SetControl32BitMinimum(PPC *c) { clamp16_arg1(c); sh_SetControlMinimum(c); }
+static void sh_SetControl32BitMaximum(PPC *c) { clamp16_arg1(c); sh_SetControlMaximum(c); }
+
+extern NSString *cf_string(uint32_t t);
+extern uint32_t cf_tok(CFTypeRef o);
+
+static void cf_pstr(uint32_t cf, uint8_t *out)
+{
+	NSString *s = cf ? cf_string(cf) : nil;
+	NSData *b = [s dataUsingEncoding:NSMacOSRomanStringEncoding allowLossyConversion:YES] ?: [NSData data];
+	size_t n = b.length > 255 ? 255 : b.length;
+	out[0] = (uint8_t)n;
+	memcpy(out + 1, b.bytes, n);
+}
+// SetControlTitleWithCFString(control, CFStringRef)
+static void sh_SetControlTitleWithCFString(PPC *c)
+{
+	Ctl *k = C0;
+	if (!k)
+		return RET((uint32_t)-30580);   // errInvalidControl... any error
+	cf_pstr(A(1), k->title);
+	ctl_sync(k);
+	ctl_draw(k);
+	RET_OK(c);
+}
+// CopyControlTitleAsCFString(control, CFStringRef *)
+static void sh_CopyControlTitleAsCFString(PPC *c)
+{
+	Ctl *k = C0;
+	if (!k)
+		return RET((uint32_t)-30580);
+	NSString *s = [[NSString alloc] initWithBytes:k->title + 1 length:k->title[0] encoding:NSMacOSRomanStringEncoding];
+	ST32(A(1), cf_tok((CFStringRef)s));
+	[s release];
+	RET_OK(c);
+}
+
+static uint32_t create(PPC *c, uint32_t win, uint32_t rect, uint32_t cftitle, int value, int min, int max, int proc, uint32_t out)
+{
+	Win *w = WIN(win);
+	if (!w) {
+		if (out)
+			ST32(out, 0);
+		return (uint32_t)-50;
+	}
+	uint8_t title[256] = {0};
+	cf_pstr(cftitle, title);
+	Ctl *k = ctl_new(w, RECT(rect), title, 1, value, min, max, proc, 0);
+	if (k->visible)
+		ctl_draw(k);
+	if (out)
+		ST32(out, k->h);
+	return 0;
+}
+// CreatePushButtonControl(window, const Rect *, CFStringRef title, ControlRef *)
+static void sh_CreatePushButtonControl(PPC *c) { RET(create(c, A(0), A(1), A(2), 0, 0, 1, 0, A(3))); }
+// CreateCheckBoxControl / CreateRadioButtonControl(window, const Rect *, CFStringRef title, SInt32 value, Boolean autoToggle, ControlRef *)
+static void sh_CreateCheckBoxControl(PPC *c) { RET(create(c, A(0), A(1), A(2), (int)A(3), 0, 2, 1, A(5))); }
+static void sh_CreateRadioButtonControl(PPC *c) { RET(create(c, A(0), A(1), A(2), (int)A(3), 0, 2, 2, A(5))); }
+// CreateScrollBarControl(window, const Rect *, SInt32 value, min, max, viewSize, Boolean liveTracking, ControlActionUPP, ControlRef *)
+static void sh_CreateScrollBarControl(PPC *c)
+{
+	uint32_t e = create(c, A(0), A(1), 0, (int)A(2), (int)A(3), (int)A(4), (A(6) & 0xff) ? 386 : 16, A(8));
+	Ctl *k = e ? NULL : CTL(LD32(A(8)));
+	if (k) {
+		k->viewSize = A(5);
+		k->action = A(7);
+		ctl_sync(k);
+	}
+	RET(e);
+}
+// CreateStaticTextControl(window, const Rect *, CFStringRef text, const ControlFontStyleRec *, ControlRef *)
+static void sh_CreateStaticTextControl(PPC *c)
+{
+	uint32_t e = create(c, A(0), A(1), 0, 0, 0, 0, 288, A(4));
+	Ctl *k = e ? NULL : CTL(LD32(A(4)));
+	if (k && A(2)) {
+		uint8_t t[256];
+		cf_pstr(A(2), t);
+		set_static_text(k, t + 1, t[0]);
+	}
+	if (k && A(3)) {
+		uint32_t save0 = c->r[3], save1 = c->r[4];
+		c->r[3] = k->h;
+		c->r[4] = A(3);
+		sh_SetControlFontStyle(c);
+		c->r[3] = save0;
+		c->r[4] = save1;
+	}
+	if (k)
+		ctl_draw(k);
+	RET(e);
+}
+// KillControls(window)
+static void sh_KillControls(PPC *c)
+{
+	Win *w = WIN(A(0));
+	if (w)
+		ctl_dispose_all(w);
+}
+
 static const ShimDef ctlshims[] = {
 	S(CreateRoundButtonControl), S(GetControlPopupMenuHandle),
 	S(GetNewControl), S(FindControl), S(DrawControls), S(UpdateControls), S(MoveControl), S(SizeControl),
-	S(NewControl), S(CreateRootControl), S(GetRootControl), S(EmbedControl), S(GetIndexedSubControl),
+	S(NewControl), S(GetControl32BitValue), S(GetControl32BitMinimum), S(GetControl32BitMaximum), S(SetControl32BitValue),
+	S(SetControl32BitMinimum), S(SetControl32BitMaximum), S(SetControlTitleWithCFString), S(CopyControlTitleAsCFString),
+	S(CreatePushButtonControl), S(CreateCheckBoxControl), S(CreateRadioButtonControl), S(CreateScrollBarControl),
+	S(CreateStaticTextControl), S(KillControls), S(CreateRootControl), S(GetRootControl), S(EmbedControl), S(GetIndexedSubControl),
 	S(GetControlOwner), S(DisposeControl), S(Draw1Control), S(DrawControlInCurrentPort), S(ShowControl),
 	S(HideControl), S(SetControlVisibility), S(IsControlVisible), S(ActivateControl), S(DeactivateControl),
 	S(IsControlActive), S(HiliteControl), S(IsControlHilited), S(GetControlValue), S(GetControlMinimum),

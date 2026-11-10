@@ -435,7 +435,25 @@ static void sh_DrawThemeButton(PPC *c)
 	RET(0);
 }
 
+
+// DrawThemeListBoxFrame(rect, state): a list box's frame, outside the rectangle
+static void sh_DrawThemeListBoxFrame(PPC *c)
+{
+	Port *p = qd_port;
+	if (!p)
+		return RET(0);
+	QRect r = RECT(A(0));
+	HIThemeFrameDrawInfo fi = {0, kHIThemeFrameListBox, (A(1) == 0) ? kThemeStateInactive : kThemeStateActive, false};
+	CGContextRef cg = qd_cg_begin(p);
+	CGRect cr = cgr(r);
+	HIThemeDrawFrame(&cr, &fi, cg, kHIThemeOrientationInverted);
+	qd_cg_end(p);
+	qd_dirty(p, (QRect){(int16_t)(r.top - 2), (int16_t)(r.left - 2), (int16_t)(r.bottom + 2), (int16_t)(r.right + 2)});
+	RET(0);
+}
+
 static const ShimDef themeshims[] = {
+	S(DrawThemeListBoxFrame),
 	S(DrawThemeButton),
 	S(TruncateThemeText), S(DrawThemeTextBox),
 	S(RegisterAppearanceClient), S(UnregisterAppearanceClient),

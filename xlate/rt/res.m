@@ -392,6 +392,8 @@ void res_init(const char *app_rsrc)
 // ---- shims ------------------------------------------------------------------------------------------
 
 static void sh_CurResFile(PPC *c) { RET(cur ? cur->ref : 0); }
+static void sh_LMGetCurApRefNum(PPC *c) { RET(appfile ? (uint32_t)appfile->ref : 0); }
+static void sh_LoadResource(PPC *c) { res_err = 0; (void)c; }   // resources are always loaded
 static void sh_UseResFile(PPC *c)
 {
 	RFile *f = (int16_t)A(0) == 0 ? sysfile : find_file((int16_t)A(0));
@@ -706,7 +708,7 @@ static void sh_GetCursor(PPC *c) { RET(res_get('CURS', (int16_t)A(0), 0)); }
 static void sh_GetIntlResource(PPC *c) { RET(res_get(A(0) == 0 ? 'itl0' : A(0) == 1 ? 'itl1' : A(0) == 2 ? 'itl2' : 'itl4', 0, 0)); }
 
 static const ShimDef resshims[] = {
-	S(CurResFile), S(UseResFile), S(ResError), S(SetResLoad), S(LMGetResLoad), S(GetResource), S(Get1Resource),
+	S(CurResFile), S(LMGetCurApRefNum), S(LoadResource), S(UseResFile), S(ResError), S(SetResLoad), S(LMGetResLoad), S(GetResource), S(Get1Resource),
 	S(GetNamedResource), S(Get1NamedResource), S(CountResources), S(GetIndResource), S(Count1Resources), S(Get1IndResource), S(ReleaseResource),
 	S(DetachResource), S(HomeResFile), S(GetResInfo), S(SetResInfo), S(GetResAttrs), S(SetResAttrs), S(AddResource),
 	S(ChangedResource), S(RemoveResource), S(WriteResource), S(UpdateResFile), S(CloseResFile), S(FSpOpenResFile),

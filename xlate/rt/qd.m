@@ -2096,6 +2096,155 @@ void qd_init(void)
 	qd_port = screen_port;
 }
 
+
+// ---- more QuickDraw ---------------------------------------------------------------------------------------
+
+static void sh_InvertOval(PPC *c) { oval_verb(c, V_INVERT); }
+
+// SetCPixel(h, v, const RGBColor *): the current port's pixel at a local point
+static void sh_SetCPixel(PPC *c)
+{
+	Port *p = CUR;
+	int h = (int16_t)A(0), v = (int16_t)A(1);
+	if (!p || h < p->bounds.left || h >= p->bounds.right || v < p->bounds.top || v >= p->bounds.bottom)
+		return;
+	Rgn clip = {{0, 0, 0, 0}, 0, 0, NULL};
+	qd_clip_region(p, &clip);
+	int in = rgn_contains(&clip, h, v);
+	free(clip.r);
+	if (!in)
+		return;
+	port_shadow_sync(p, 0);
+	RGB16 col = {(uint16_t)LD16(A(2)), (uint16_t)LD16(A(2) + 2), (uint16_t)LD16(A(2) + 4)};
+	*PIXP(p, h, v) = rgb_pix(col);
+	if (p->shadow && p->exposed) {
+		p->shadow_state = 0;
+		port_shadow_sync(p, 1);
+	}
+	qd_dirty(p, (QRect){(int16_t)v, (int16_t)h, (int16_t)(v + 1), (int16_t)(h + 1)});
+}
+
+// GetPortBackColor(port, RGBColor *)
+static void sh_GetPortBackColor(PPC *c)
+{
+	Port *p = PORT(A(0));
+	if (p)
+		STRGB(A(1), p->bg);
+	RET(A(1));
+}
+
+// MapRgn(rgn, const Rect *src, const Rect *dst)
+static void sh_MapRgn(PPC *c)
+{
+	Rgn *g = RGN(A(0));
+	if (g) {
+		rgn_map(g, RECT(A(1)), RECT(A(2)));
+		rgn_sync(A(0));
+	}
+}
+
+// CreateNewPort(): a port with nothing of its own to draw into but a little 32-bit buffer; like OpenCPort,
+// it becomes the current port (the paint bucket erases its mask port right after making it)
+static void sh_CreateNewPort(PPC *c)
+{
+	Port *p = port_new(0, 0, (QRect){0, 0, 1, 1}, 1);
+	p->gworld = 1;
+	qd_port = p;
+	RET(p->tok);
+}
+static void sh_DisposePort(PPC *c) { SHIM_CALL("DisposeGWorld", A(0)); }
+
+// palette-managed colors and changed tables: what the ports draw with stays as it is
+static void sh_PmForeColor(PPC *c) { (void)c; }
+static void sh_PmBackColor(PPC *c) { (void)c; }
+static void sh_CTabChanged(PPC *c) { (void)c; }
+static void sh_PortChanged(PPC *c) { (void)c; }
+static void sh_SetDeviceAttribute(PPC *c) { (void)c; }
+
+// BitSet / BitClr(void *bytePtr, long bitNum): bit 0 is the high bit of the first byte
+static void sh_BitSet(PPC *c) { uint32_t a = A(0) + (uint32_t)((int32_t)A(1) >> 3); ST8(a, LD8(a) | (0x80u >> (A(1) & 7))); }
+static void sh_BitClr(PPC *c) { uint32_t a = A(0) + (uint32_t)((int32_t)A(1) >> 3); ST8(a, LD8(a) & ~(0x80u >> (A(1) & 7))); }
+
+// SeedCFill(const BitMap *src, const BitMap *dst, const Rect *srcRect, const Rect *dstRect, short seedH, short seedV,
+//           ColorSearchUPP matchProc, long matchData): a 1-bit mask in dst of the pixels of srcRect connected to the
+// seed that have its color (the paint bucket)
+static void sh_SeedCFill(PPC *c)
+{
+	BM s, d;
+	read_bm_live(A(0), &s);
+	read_bm(A(1), &d);
+	QRect sr = rect_sect(RECT(A(2)), s.bounds), dr = RECT(A(3));
+	int sx = (int16_t)A(4), sy = (int16_t)A(5);
+	int w = sr.right - sr.left, h = sr.bottom - sr.top;
+	if (getenv("PPC_DBG_FILL"))
+		ppc_log("SeedCFill src depth %d %d,%d,%d,%d seed %d,%d dst depth %d %d,%d,%d,%d match %08x", s.depth, sr.top, sr.left, sr.bottom,
+			sr.right, sx, sy, d.depth, dr.top, dr.left, dr.bottom, dr.right, A(6));
+	if (w <= 0 || h <= 0 || d.depth != 1)
+		return;
+	// clear the destination rectangle
+	for (int y = dr.top; y < dr.bottom; y++) {
+		if (y < d.bounds.top || y >= d.bounds.bottom)
+			continue;
+		uint32_t row = d.base + (uint32_t)((y - d.bounds.top) * d.rowBytes);
+		for (int x = dr.left; x < dr.right; x++)
+			if (x >= d.bounds.left && x < d.bounds.right) {
+				int bx = x - d.bounds.left;
+				ST8(row + (uint32_t)(bx >> 3), LD8(row + (uint32_t)(bx >> 3)) & ~(0x80u >> (bx & 7)));
+			}
+	}
+	if (sx < sr.left || sx >= sr.right || sy < sr.top || sy >= sr.bottom)
+		return;
+	uint32_t want = bm_get(&s, sx, sy) | 0xff;
+	uint8_t *mark = calloc((size_t)w * h, 1);
+	int *stack = malloc(sizeof(int) * 2 * ((size_t)w * h + 1)), sp = 0;
+	stack[sp++] = sx - sr.left;
+	stack[sp++] = sy - sr.top;
+	while (sp) {
+		int y = stack[--sp], x = stack[--sp];
+		if (mark[(size_t)y * w + x])
+			continue;
+		// the run on this row
+		int l = x, r = x;
+		while (l > 0 && !mark[(size_t)y * w + l - 1] && (bm_get(&s, sr.left + l - 1, sr.top + y) | 0xff) == want)
+			l--;
+		while (r < w - 1 && !mark[(size_t)y * w + r + 1] && (bm_get(&s, sr.left + r + 1, sr.top + y) | 0xff) == want)
+			r++;
+		for (int i = l; i <= r; i++)
+			mark[(size_t)y * w + i] = 1;
+		for (int dy = -1; dy <= 1; dy += 2) {
+			int ny = y + dy;
+			if (ny < 0 || ny >= h)
+				continue;
+			int in = 0;
+			for (int i = l; i <= r; i++) {
+				int ok = !mark[(size_t)ny * w + i] && (bm_get(&s, sr.left + i, sr.top + ny) | 0xff) == want;
+				if (ok && !in) {
+					stack[sp++] = i;
+					stack[sp++] = ny;
+				}
+				in = ok;
+			}
+		}
+	}
+	int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
+	for (int y = 0; y < dh; y++) {
+		int dy = dr.top + y;
+		if (dy < d.bounds.top || dy >= d.bounds.bottom)
+			continue;
+		int my = y * h / (dh > 0 ? dh : 1);
+		uint32_t row = d.base + (uint32_t)((dy - d.bounds.top) * d.rowBytes);
+		for (int x = 0; x < dw; x++) {
+			int dx = dr.left + x;
+			if (dx < d.bounds.left || dx >= d.bounds.right || !mark[(size_t)my * w + x * w / dw])
+				continue;
+			int bx = dx - d.bounds.left;
+			ST8(row + (uint32_t)(bx >> 3), LD8(row + (uint32_t)(bx >> 3)) | (0x80u >> (bx & 7)));
+		}
+	}
+	free(mark);
+	free(stack);
+}
+
 static const ShimDef qdshims[] = {
 	S(GetPort), S(GetQDGlobalsThePort), S(SetPort), S(GetPortBounds), S(SetPortBounds), S(GetPortVisibleRegion), S(SetPortVisibleRegion),
 	S(GetPortPixMap), S(GetPortBitMapForCopyBits), S(GetPortTextFont), S(GetPortTextSize), S(GetPortTextFace),
@@ -2105,7 +2254,8 @@ static const ShimDef qdshims[] = {
 	S(PenPat), S(BackPat), S(PenNormal), S(HidePen), S(ShowPen), S(GetPenState), S(SetPenState), S(RGBForeColor),
 	S(RGBBackColor), S(GetForeColor), S(GetPortForeColor), S(HiliteColor), S(GetBackColor), S(OpColor), S(InvertColor), S(ForeColor), S(BackColor),
 	S(GetGray), S(FrameRect), S(PaintRect), S(EraseRect), S(InvertRect), S(FillRect), S(FrameOval), S(EraseOval),
-	S(PaintOval), S(FrameRoundRect), S(FrameArc), S(PaintArc), S(FillArc), S(OpenPoly), S(ClosePoly), S(KillPoly),
+	S(PaintOval), S(InvertOval), S(SetCPixel), S(GetPortBackColor), S(MapRgn), S(CreateNewPort), S(DisposePort),
+	S(PmForeColor), S(PmBackColor), S(CTabChanged), S(PortChanged), S(SetDeviceAttribute), S(BitSet), S(BitClr), S(SeedCFill), S(FrameRoundRect), S(FrameArc), S(PaintArc), S(FillArc), S(OpenPoly), S(ClosePoly), S(KillPoly),
 	S(FramePoly), S(PaintPoly), S(FillPoly), S(FrameRgn), S(PaintRgn), S(EraseRgn), S(InvertRgn), S(FillRgn),
 	S(ScrollRect), S(SetRect), S(OffsetRect), S(InsetRect), S(SectRect), S(UnionRect), S(EqualRect), S(EmptyRect),
 	S(PtInRect), S(PinRect), S(EqualPt), S(MapPt), S(MapRect), S(NewRgn), S(DisposeRgn), S(CopyRgn), S(SetEmptyRgn),
