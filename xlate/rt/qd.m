@@ -1730,9 +1730,10 @@ static void sh_DisposeGWorld(PPC *c)
 {
 	Port *p = PORT(A(0));
 	if (p && p->gworld) {
-		if (p->shadow)
+		if (p->shadow && p->gworld == 1)
 			gfree(p->shadow);
-		gfree(p->pix);
+		if (p->gworld != 2)   // from a pointer: the pixels are the caller's
+			gfree(p->pix);
 		port_free(p);
 	}
 }
@@ -1766,9 +1767,25 @@ static void sh_GetPixBaseAddr(PPC *c)
 static void sh_GetPixDepth(PPC *c) { RET(is_handle(A(0)) ? LD16(HP(A(0)) + 32) : 32); }
 static void sh_NewGWorldFromPtr(PPC *c)
 {
+	// NewGWorldFromPtr(GWorldPtr *, depth, Rect *, CTabHandle, GDHandle, flags, Ptr baseAddr, long rowBytes)
 	QRect r = RECT(A(2));
-	Port *p = port_new(A(6), (int32_t)(A(7) & 0x3fff), r, 0);
-	p->gworld = 2;
+	int depth = (int16_t)A(1);
+	Port *p;
+	if (depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16) {
+		// the caller's pixels are the shadow of a 32-bit buffer of our own (gworld 3)
+		p = port_new(0, 0, r, 1);
+		p->gworld = 3;
+		p->sdepth = depth;
+		p->srow = (int)(A(7) & 0x3fff);
+		p->shadow = A(6);
+		p->sctab = A(3);
+		p->exposed = 1;
+		p->shadow_state = 2;
+		pixmap_write(p);
+	} else {
+		p = port_new(A(6), (int32_t)(A(7) & 0x3fff), r, 0);
+		p->gworld = 2;
+	}
 	ST32(A(0), p->tok);
 	RET(0);
 }

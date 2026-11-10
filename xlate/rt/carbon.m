@@ -647,7 +647,6 @@ static void sh_FixRatio(PPC *c)
 static void sh_GetPortPenLocation(PPC *c) { Port *p = PORT(A(0)); if (p) STPT(A(1), p->pnLoc); RET(A(1)); }
 static void sh_TEAutoView(PPC *c) { (void)c; }
 static void sh_GetCTSeed(PPC *c) { static uint32_t seed = 1024; RET(++seed); }
-static void sh_QTNewAtomContainer(PPC *c) { if (A(0)) ST32(A(0), NewHandleClearG(12)); RET(0); }
 
 // TETextBox(text, length, const Rect *box, just): wrapped at word breaks in the port's font;
 // teFlushDefault/Left 0, teCenter 1, teFlushRight -1
@@ -691,7 +690,7 @@ static void sh_TETextBox(PPC *c)
 }
 
 static const ShimDef carbonshims[] = {
-	S(SubPt), S(AddPt), S(Pt2Rect), S(GetPortSpExtra), S(FixRatio), S(GetPortPenLocation), S(TEAutoView), S(GetCTSeed), S(QTNewAtomContainer), S(TETextBox),
+	S(SubPt), S(AddPt), S(Pt2Rect), S(GetPortSpExtra), S(FixRatio), S(GetPortPenLocation), S(TEAutoView), S(GetCTSeed), S(TETextBox),
 	S(ObscureCursor), S(GetScriptManagerVariable), S(GetPen), S(QDTextBounds),
 	S(FixMul), S(FixDiv), S(FixRound), S(Fix2X), S(X2Fix), S(Microseconds), S(GetPalette), S(NSetPalette), {"SetPalette", sh_NSetPalette},
 	{"ActivatePalette", sh_palette_nop}, S(RealFont), S(GetOutlinePreferred), S(LMGetFractEnable), S(SpaceExtra),
