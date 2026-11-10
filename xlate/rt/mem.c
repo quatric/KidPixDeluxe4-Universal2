@@ -256,6 +256,19 @@ static void sh_TempNewHandle(PPC *c)
 	RET(h);
 }
 static void sh_DisposeHandle(PPC *c) { DisposeHandleG(A(0)); mem_err = 0; }
+// RecoverHandle(Ptr): the handle whose master pointer holds the block
+static void sh_RecoverHandle(PPC *c)
+{
+	uint32_t p = A(0);
+	for (uint32_t h = MP_BASE; h < mp_next; h += 4)
+		if (hstate[(h - MP_BASE) / 4] & 1 && LD32(h) == p) {
+			mem_err = 0;
+			RET(h);
+			return;
+		}
+	mem_err = -111;   // memWZErr
+	RET(0);
+}
 static void sh_GetHandleSize(PPC *c) { mem_err = is_handle(A(0)) ? 0 : -109; RET(HSize(A(0))); }
 static void sh_SetHandleSize(PPC *c) { mem_err = (int16_t)HSetSize(A(0), A(1)); }
 static void sh_HLock(PPC *c) { if (is_handle(A(0))) *hst(A(0)) |= 0x80; mem_err = 0; }
@@ -361,7 +374,7 @@ static void sh_GetPtrSize(PPC *c) { mem_err = 0; RET(gsize(A(0))); }
 static void sh_mem_ok(PPC *c) { (void)c; mem_err = 0; }   // MoveHHi, HPurge: nothing moves or purges here
 
 static const ShimDef memshims[] = {
-	S(NewPtr), S(NewPtrClear), S(Munger), S(DisposePtr), S(NewHandle), S(NewHandleClear), S(TempNewHandle), S(DisposeHandle),
+	S(RecoverHandle), S(NewPtr), S(NewPtrClear), S(Munger), S(DisposePtr), S(NewHandle), S(NewHandleClear), S(TempNewHandle), S(DisposeHandle),
 	S(GetHandleSize), S(SetHandleSize), S(HLock), S(HUnlock), S(HNoPurge), S(HGetState), S(HSetState),
 	S(EmptyHandle), S(ReallocateHandle), S(MemError), S(LMGetMemErr), S(LMSetMemErr), S(MaxBlock), S(MoreMasterPointers), S(BlockMove),
 	{"BlockMoveData", sh_BlockMove}, {"HLockHi", sh_HLock}, S(HandToHand), S(HandAndHand), S(PtrToHand), S(PtrToXHand),

@@ -159,7 +159,6 @@ static void sh_RmvTime(PPC *c)
 }
 
 static void sh_GetMainEventLoop(PPC *c) { RET(1); }
-static void sh_AddEventTypesToHandler(PPC *c) { RET(0); }
 
 // ---- QuickDraw
 
@@ -703,7 +702,7 @@ static const ShimDef carbonshims[] = {
 	S(DisposeCollection), S(GetTheme), S(GetCollectionItem), S(CFStringGetSystemEncoding), S(CFAllocatorGetDefault), S(RestoreDeviceClut), S(CFStringAppendCString),
 	S(CFBundleCopyResourcesDirectoryURL), S(GetThemeTextDimensions), S(IsPortColor), S(WakeUpProcess),
 	S(InstallEventLoopTimer), S(SetEventLoopTimerNextFireTime), S(RemoveEventLoopTimer), S(InsTime), S(PrimeTime),
-	S(RmvTime), {"InsXTime", sh_InsTime}, S(GetMainEventLoop), S(AddEventTypesToHandler),
+	S(RmvTime), {"InsXTime", sh_InsTime}, S(GetMainEventLoop),
 	S(GetQDGlobalsScreenBits), S(GetCTable), S(DisposeCTable), S(IsRegionRectangular), S(QDRegionToRects),
 	S(QDIsPortBuffered), S(CopyDeepMask), S(GetAvailableWindowPositioningBounds), S(ChangeWindowAttributes),
 	S(ReshapeCustomWindow), S(SetThemeWindowBackground), S(ShowHide), S(PaintOne), S(SetControlProperty),

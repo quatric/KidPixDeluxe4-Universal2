@@ -289,6 +289,7 @@ static void write_event(uint32_t a, Ev *e)
 }
 
 void timers_run(void);
+void cev_dispatch(void);
 
 static int get_event(uint16_t mask, uint32_t evp, double wait)
 {
@@ -296,6 +297,7 @@ static int get_event(uint16_t mask, uint32_t evp, double wait)
 	for (;;) {
 		ev_pump(0);
 		timers_run();
+		cev_dispatch();
 		Ev e;
 		int got = take(mask, &e, 1) || update_event(mask, &e);
 		if (got) {
@@ -500,28 +502,7 @@ static void sh_IsCmdChar(PPC *c)
 	RET((LD16(e + 14) & 0x100) && (LD32(e + 2) & 0xff) == (A(1) & 0xff));
 }
 
-// Carbon events: handlers are accepted; the classic event loop carries everything
-typedef struct { uint32_t target, upp, n, types, user; } Handler;
-static void sh_InstallEventHandler(PPC *c)
-{
-	// InstallEventHandler(target, handler, numTypes, list, userData, EventHandlerRef *)
-	if (ppc_verbose)
-		for (uint32_t i = 0; i < A(2) && i < 8; i++)
-			ppc_log("InstallEventHandler: class '%.4s' kind %u", (char *)&(uint32_t){__builtin_bswap32(LD32(A(3) + 8 * i))},
-				LD32(A(3) + 8 * i + 4));
-	if (A(5))
-		ST32(A(5), gcalloc(4));
-	RET(0);
-}
-// RemoveEventHandler(EventHandlerRef): the handlers are never called here; the reference goes
-static void sh_RemoveEventHandler(PPC *c)
-{
-	if (A(0))
-		gfree(A(0));
-	RET(0);
-}
-static void sh_CallNextEventHandler(PPC *c) { RET(-9874); }   // eventNotHandledErr
-static void sh_GetEventParameter(PPC *c) { RET(-9870); }      // eventParameterNotFoundErr
+// Carbon events (event objects, handlers, the queue) are in cevent.m
 static void sh_ConvertEventRefToEventRecord(PPC *c) { RET(0); }
 static void sh_GetCurrentEventLoop(PPC *c) { RET(1); }
 static void sh_GetApplicationEventTarget(PPC *c) { RET(2); }
@@ -574,7 +555,7 @@ static void sh_GetKeys(PPC *c)
 static const ShimDef evshims[] = {
 	S(WaitNextEvent), S(GetNextEvent), S(StillDown), S(Button), S(WaitMouseUp), S(WaitMouseMoved), S(GetMouse), S(GetGlobalMouse),
 	S(TickCount), S(GetDblTime), S(GetCurrentKeyModifiers), S(Delay), S(FlushEvents), S(SysBeep), S(IsCmdChar),
-	S(InstallEventHandler), S(RemoveEventHandler), S(CallNextEventHandler), S(GetEventParameter), S(ConvertEventRefToEventRecord),
+	S(ConvertEventRefToEventRecord),
 	S(GetCurrentEventLoop), S(GetApplicationEventTarget), {"NewEventHandlerUPP", sh_upp_keep},
 	S(EventAvail), S(GetKeys), S(TrackMouseLocation), S(TrackMouseLocationWithOptions),
 };
