@@ -10,8 +10,11 @@
 // The disc's clip-art movies are Sorenson Video, which macOS no longer
 // decodes: the build converts those (xlate/build.sh), keeping their names.
 //
-// Making movies (the slide show's QuickTime export and transitions) is not
-// here: those calls report an error, which the game shows.
+// Movies the game makes (a sticker: its Flash frames compressed into a video
+// track, drawn over the page with a transparent graphics mode) live in memory:
+// tracks hold their media's samples and a movie with no asset draws the
+// sample of each video track at its time. Writing movie files (the slide
+// show's QuickTime export) is not here: those calls report an error.
 #import <AVFoundation/AVFoundation.h>
 #import <CoreVideo/CoreVideo.h>
 #include "ppcrt.h"
@@ -43,9 +46,19 @@ static int dbg = -1;
 	double t;                    // the time (seconds) while stopped
 	double drawn;                // the time of the frame in the GWorld (-1 none)
 	int need_draw;
+	double t0;                   // a movie in memory while playing: the host time it started at m->t
 }
 @end
 @implementation KPMovie
+@end
+
+@interface KPSample : NSObject {
+@public
+	NSData *data, *desc;         // the sample and its SampleDescription
+	int32_t t, dur;              // media time
+}
+@end
+@implementation KPSample
 @end
 
 @interface KPTrack : NSObject {
@@ -55,6 +68,14 @@ static int dbg = -1;
 	AVAssetTrack *at;
 	uint32_t type;               // 'vide' 'soun'
 	int index;
+	int32_t tid;
+	// made in memory: the media's samples and the one edit of the track (the media from mstart for tdur, at tstart)
+	NSMutableArray<KPSample *> *samples;
+	int32_t mscale, mdur, tstart, mstart, tdur;
+	int w, h, layer, enabled;
+	int mode;                    // graphics mode
+	uint32_t op;                 // its color (a pixel value)
+	double tx, ty;               // the matrix's translation
 }
 @end
 @implementation KPTrack
@@ -91,6 +112,10 @@ static double mov_now(KPMovie *m)
 	if (m->playing && m->player) {
 		double s = CMTimeGetSeconds(m->player.currentTime);
 		return isfinite(s) ? s : m->t;
+	}
+	if (m->playing && !m->asset) {
+		double s = m->t + (CACurrentMediaTime() - m->t0), d = (double)m->dur / m->scale;
+		return s < d ? s : d;
 	}
 	return m->t;
 }
@@ -162,6 +187,8 @@ static KPMovie *mov_open(NSString *path)
 		k->movie = m;
 		k->at = at;
 		k->index = ++i;
+		k->tid = (int32_t)at.trackID;
+		k->enabled = 1;
 		k->type = [at.mediaType isEqualToString:AVMediaTypeVideo] ? 'vide' : [at.mediaType isEqualToString:AVMediaTypeAudio] ? 'soun' : 'othr';
 		keep(k->tok, k);
 		[m->tracks addObject:k];
@@ -250,7 +277,8 @@ static void sh_DisposeMovie(PPC *c)
 	for (KPTrack *k in m->tracks) {
 		[objs removeObjectForKey:@(k->tok)];
 		tok_free(k->tok);
-		tok_free(k->media);
+		if (k->media)
+			tok_free(k->media);
 	}
 	[objs removeObjectForKey:@(m->tok)];
 	tok_free(m->tok);
@@ -318,11 +346,22 @@ static uint8_t *frame_at(KPMovie *m, double s, int *w, int *h)
 	return b;
 }
 
+static void mem_draw(KPMovie *m, Port *p, double s);
+
 static void mov_draw(KPMovie *m, int force)
 {
 	Port *p = PORT(m->gworld);
 	if (!p || !m->active || !m->natw)
 		return;
+	if (!m->asset) {
+		double s = mov_now(m);
+		if (!force && !m->need_draw && m->drawn == s)
+			return;
+		mem_draw(m, p, s);
+		m->drawn = s;
+		m->need_draw = 0;
+		return;
+	}
 	if (m->playing && m->out) {
 		CMTime it = [m->out itemTimeForHostTime:CACurrentMediaTime()];
 		if (force || [m->out hasNewPixelBufferForItemTime:it]) {
@@ -519,6 +558,12 @@ static void sh_StartMovie(PPC *c)
 {
 	MLOG("StartMovie %08x %08x %08x %08x", A(0), A(1), A(2), A(3));
 	KPMovie *m = MOV(A(0));
+	if (m && !m->asset && !m->playing) {
+		m->playing = 1;
+		m->t0 = CACurrentMediaTime();
+		m->need_draw = 1;
+		return;
+	}
 	if (!m || !m->player)
 		return;
 	if (!m->playing) {
@@ -603,37 +648,72 @@ static void sh_GetMovieTrack(PPC *c)
 {
 	KPMovie *m = MOV(A(0));
 	for (KPTrack *k in m.self ? m->tracks : @[])
-		if ((uint32_t)k->at.trackID == A(1))
+		if ((uint32_t)k->tid == A(1))
 			return RET(k->tok);
 	RET(0);
 }
-static void sh_GetTrackID(PPC *c) { KPTrack *k = TRK(A(0)); RET(k ? (uint32_t)k->at.trackID : 0); }
+static void sh_GetTrackID(PPC *c) { KPTrack *k = TRK(A(0)); RET(k ? (uint32_t)k->tid : 0); }
 static void sh_GetTrackMedia(PPC *c) { KPTrack *k = TRK(A(0)); RET(k ? k->media : 0); }
 static void sh_GetTrackDuration(PPC *c)
 {
 	KPTrack *k = TRK(A(0));
+	if (k && !k->at)
+		return RET((uint32_t)(k->tstart + k->tdur));
 	RET(k ? (uint32_t)to_tv(k->movie, CMTimeGetSeconds(CMTimeRangeGetEnd(k->at.timeRange))) : 0);
 }
 static void sh_GetTrackDimensions(PPC *c)
 {
 	KPTrack *k = TRK(A(0));
-	CGSize s = k && k->type == 'vide' ? k->at.naturalSize : CGSizeZero;
+	CGSize s = k && k->type == 'vide' ? (k->at ? k->at.naturalSize : CGSizeMake(k->w, k->h)) : CGSizeZero;
 	if (A(1))
 		ST32(A(1), (uint32_t)(int32_t)(s.width * 65536));
 	if (A(2))
 		ST32(A(2), (uint32_t)(int32_t)(s.height * 65536));
 }
-static void sh_SetTrackDimensions(PPC *c) { (void)c; }
+static void sh_SetTrackDimensions(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (k && !k->at) {
+		k->w = (int)((int32_t)A(1) >> 16);
+		k->h = (int)((int32_t)A(2) >> 16);
+		k->movie->need_draw = 1;
+	}
+}
 // MatrixRecord: 3x3 Fixed, the last column Fract
 static void put_identity(uint32_t a)
 {
 	for (int i = 0; i < 9; i++)
 		ST32(a + 4 * i, i == 0 || i == 4 ? 0x10000 : i == 8 ? 0x40000000 : 0);
 }
-static void sh_GetTrackMatrix(PPC *c) { if (A(1)) put_identity(A(1)); }
-static void sh_SetTrackMatrix(PPC *c) { (void)c; }
-static void sh_GetTrackLayer(PPC *c) { RET(0); }
-static void sh_SetTrackLayer(PPC *c) { (void)c; }
+static void sh_GetTrackMatrix(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (!A(1))
+		return;
+	put_identity(A(1));
+	if (k) {
+		ST32(A(1) + 24, (uint32_t)(int32_t)llround(k->tx * 65536));
+		ST32(A(1) + 28, (uint32_t)(int32_t)llround(k->ty * 65536));
+	}
+}
+static void sh_SetTrackMatrix(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (k) {
+		k->tx = A(1) ? (int32_t)LD32(A(1) + 24) / 65536.0 : 0;
+		k->ty = A(1) ? (int32_t)LD32(A(1) + 28) / 65536.0 : 0;
+		k->movie->need_draw = 1;
+	}
+}
+static void sh_GetTrackLayer(PPC *c) { KPTrack *k = TRK(A(0)); RET(k ? (uint32_t)(int16_t)k->layer : 0); }
+static void sh_SetTrackLayer(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (k) {
+		k->layer = (int16_t)A(1);
+		k->movie->need_draw = 1;
+	}
+}
 static void sh_GetTrackVolume(PPC *c) { KPTrack *k = TRK(A(0)); RET(k && k->type == 'soun' ? 0x100 : 0); }
 static void sh_SetTrackUsage(PPC *c) { (void)c; }
 static void sh_SetTrackLoadSettings(PPC *c) { (void)c; }
@@ -652,6 +732,8 @@ static void sh_GetMediaHandlerDescription(PPC *c)
 static void sh_GetMediaTimeScale(PPC *c)
 {
 	KPTrack *k = MEDIA(A(0));
+	if (k && !k->at)
+		return RET((uint32_t)k->mscale);
 	RET(k ? (uint32_t)(k->at.naturalTimeScale > 0 ? k->at.naturalTimeScale : k->movie->scale) : 600);
 }
 static void sh_GetMediaDuration(PPC *c)
@@ -659,11 +741,25 @@ static void sh_GetMediaDuration(PPC *c)
 	KPTrack *k = MEDIA(A(0));
 	if (!k)
 		return RET(0);
+	if (!k->at)
+		return RET((uint32_t)k->mdur);
 	int32_t sc = k->at.naturalTimeScale > 0 ? k->at.naturalTimeScale : k->movie->scale;
 	RET((uint32_t)(int32_t)llround(CMTimeGetSeconds(k->at.timeRange.duration) * sc));
 }
 static void sh_GetMediaHandler(PPC *c) { RET(A(0)); }
-static void sh_MediaSetGraphicsMode(PPC *c) { RET_OK(c); }
+// MediaSetGraphicsMode(MediaHandler (the media here), long mode, const RGBColor *opColor)
+static void sh_MediaSetGraphicsMode(PPC *c)
+{
+	MLOG("MediaSetGraphicsMode %08x mode %x", A(0), A(1));
+	KPTrack *k = MEDIA(A(0));
+	if (k) {
+		k->mode = (int)A(1);
+		if (A(2))
+			k->op = PIXV(LD16(A(2)) >> 8, LD16(A(2) + 2) >> 8, LD16(A(2) + 4) >> 8);
+		k->movie->need_draw = 1;
+	}
+	RET_OK(c);
+}
 static void sh_GetMovieDataSize(PPC *c)
 {
 	KPMovie *m = MOV(A(0));
@@ -673,16 +769,179 @@ static void sh_GetMovieDataSize(PPC *c)
 	RET(n ? n.unsignedIntValue : 0);
 }
 
-// ---- making movies: not available -----------------------------------------------------------------------
+// ---- movies made in memory ------------------------------------------------------------------------------
+
+// NewMovieTrack(movie, Fixed width, Fixed height, short volume)
+static void sh_NewMovieTrack(PPC *c)
+{
+	KPMovie *m = MOV(A(0));
+	if (!m) {
+		movies_error = invalidMovie;
+		return RET(0);
+	}
+	KPTrack *k = [KPTrack new];
+	k->tok = tok_new(NULL, 32, TAG_TRACK);
+	k->movie = m;
+	k->index = (int)m->tracks.count + 1;
+	k->tid = k->index;
+	k->w = (int)((int32_t)A(1) >> 16);
+	k->h = (int)((int32_t)A(2) >> 16);
+	k->type = k->w > 0 ? 'vide' : 'soun';
+	k->enabled = 1;
+	k->samples = [NSMutableArray array];
+	k->mscale = 600;
+	keep(k->tok, k);
+	[m->tracks addObject:k];
+	if (k->w > m->natw)
+		m->natw = k->w;
+	if (k->h > m->nath)
+		m->nath = k->h;
+	if (m->box.right <= m->box.left)
+		m->box = (QRect){0, 0, (int16_t)m->nath, (int16_t)m->natw};
+	MLOG("NewMovieTrack %08x %dx%d -> %08x", A(0), k->w, k->h, k->tok);
+	movies_error = 0;
+	RET(k->tok);
+}
+// NewTrackMedia(track, OSType mediaType, TimeScale, Handle dataRef, OSType dataRefType)
+static void sh_NewTrackMedia(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (!k || k->at) {
+		movies_error = invalidTrack;
+		return RET(0);
+	}
+	if (!k->media)
+		k->media = tok_new(NULL, 32, TAG_MEDIA);
+	k->type = A(1);
+	k->mscale = (int32_t)A(2) > 0 ? (int32_t)A(2) : 600;
+	movies_error = 0;
+	RET(k->media);
+}
+static void sh_BeginMediaEdits(PPC *c) { RET(MEDIA(A(0)) ? 0 : (uint32_t)invalidMedia); }
+static void sh_EndMediaEdits(PPC *c) { RET(MEDIA(A(0)) ? 0 : (uint32_t)invalidMedia); }
+// AddMediaSample(media, Handle dataIn, long inOffset, unsigned long size, TimeValue durationPerSample,
+//                SampleDescriptionHandle, long numberOfSamples, short sampleFlags, TimeValue *sampleTime)
+static void sh_AddMediaSample(PPC *c)
+{
+	KPTrack *k = MEDIA(A(0));
+	uint32_t h = A(1), desc = A(5);
+	if (!k || !k->samples || !is_handle(h) || !HP(h))
+		return RET(invalidMedia);
+	uint32_t off = A(2), size = A(3);
+	if (off + size > HSize(h))
+		size = HSize(h) > off ? HSize(h) - off : 0;
+	int32_t n = (int32_t)A(6) > 0 ? (int32_t)A(6) : 1, dur = (int32_t)A(4) * n;
+	KPSample *s = [KPSample new];
+	s->data = [NSData dataWithBytes:G(HP(h) + off) length:size];
+	s->desc = is_handle(desc) && HP(desc) ? [NSData dataWithBytes:G(HP(desc)) length:HSize(desc)] : nil;
+	s->t = k->mdur;
+	s->dur = dur;
+	[k->samples addObject:s];
+	if (A(8))
+		ST32(A(8), (uint32_t)k->mdur);
+	k->mdur += dur;
+	MLOG("AddMediaSample %08x %u bytes dur %d at %d", A(0), size, dur, s->t);
+	RET_OK(c);
+}
+// InsertMediaIntoTrack(track, TimeValue trackStart, TimeValue mediaTime, TimeValue mediaDuration, Fixed mediaRate)
+static void sh_InsertMediaIntoTrack(PPC *c)
+{
+	KPTrack *k = TRK(A(0));
+	if (!k || k->at)
+		return RET(invalidTrack);
+	KPMovie *m = k->movie;
+	k->tstart = (int32_t)A(1) < 0 ? k->tstart + k->tdur : (int32_t)A(1);
+	k->mstart = (int32_t)A(2);
+	k->tdur = (int32_t)((int64_t)(int32_t)A(3) * m->scale / (k->mscale > 0 ? k->mscale : 600));
+	if (k->tstart + k->tdur > m->dur)
+		m->dur = k->tstart + k->tdur;
+	m->need_draw = 1;
+	MLOG("InsertMediaIntoTrack %08x at %d media %d+%d -> movie dur %d", A(0), k->tstart, k->mstart, (int32_t)A(3), m->dur);
+	RET_OK(c);
+}
+
+static uint8_t *sample_bgra(KPSample *s, int *w, int *h);
+
+// the video tracks' samples at s composited into the port (the movie's box, scaled from its natural size)
+static void mem_draw(KPMovie *m, Port *p, double s)
+{
+	int32_t tv = to_tv(m, s);
+	NSArray *order = [m->tracks sortedArrayUsingComparator:^NSComparisonResult(KPTrack *a, KPTrack *b) {
+		return a->layer > b->layer ? NSOrderedAscending : a->layer < b->layer ? NSOrderedDescending : NSOrderedSame;
+	}];
+	double sx = m->natw ? (double)(m->box.right - m->box.left) / m->natw : 1, sy = m->nath ? (double)(m->box.bottom - m->box.top) / m->nath : 1;
+	port_shadow_sync(p, 0);
+	QRect dirty = {0, 0, 0, 0};
+	for (KPTrack *k in order) {
+		if (k->type != 'vide' || !k->enabled || !k->samples.count || k->w <= 0 || k->h <= 0)
+			continue;
+		int32_t at = tv;
+		if (at >= k->tstart + k->tdur)
+			at = k->tstart + k->tdur - 1;   // past the end: the last frame
+		if (at < k->tstart)
+			continue;
+		int32_t mt = k->mstart + (int32_t)((int64_t)(at - k->tstart) * k->mscale / m->scale);
+		KPSample *smp = k->samples.lastObject;
+		for (KPSample *x in k->samples)
+			if (mt >= x->t && mt < x->t + x->dur) {
+				smp = x;
+				break;
+			}
+		int iw, ih;
+		uint8_t *px = sample_bgra(smp, &iw, &ih);
+		if (!px)
+			continue;
+		QRect r = {(int16_t)lround(m->box.top + k->ty * sy), (int16_t)lround(m->box.left + k->tx * sx),
+			(int16_t)lround(m->box.top + (k->ty + k->h) * sy), (int16_t)lround(m->box.left + (k->tx + k->w) * sx)};
+		int rw = r.right - r.left, rh = r.bottom - r.top;
+		int x0 = r.left > p->bounds.left ? r.left : p->bounds.left, x1 = r.right < p->bounds.right ? r.right : p->bounds.right;
+		int y0 = r.top > p->bounds.top ? r.top : p->bounds.top, y1 = r.bottom < p->bounds.bottom ? r.bottom : p->bounds.bottom;
+		int mode = k->mode & 0xffff;
+		for (int y = y0; y < y1 && rw > 0 && rh > 0; y++) {
+			const uint32_t *row = (const uint32_t *)px + (size_t)((y - r.top) * ih / rh) * iw;
+			uint32_t *o = PIXP(p, x0, y);
+			for (int x = x0; x < x1; x++, o++) {
+				uint32_t v = row[(x - r.left) * iw / rw];   // host word A R G B
+				uint32_t a = v >> 24, rr = (v >> 16) & 255, gg = (v >> 8) & 255, bb = v & 255;
+				uint32_t pv = PIXV(rr, gg, bb);
+				if (mode == 36) {                          // transparent: all but the op color
+					if (pv != k->op)
+						*o = pv;
+				} else if (mode >= 0x100 && mode <= 0x103) {   // alpha channels
+					if (a == 255)
+						*o = pv;
+					else if (a) {
+						uint32_t d = *o;
+						int dr = (d >> 8) & 255, dg = (d >> 16) & 255, db = (d >> 24) & 255;
+						if (mode == 0x102)       // premultiplied with black
+							*o = PIXV(rr + dr * (255 - a) / 255, gg + dg * (255 - a) / 255, bb + db * (255 - a) / 255);
+						else
+							*o = PIXV((rr * a + dr * (255 - a)) / 255, (gg * a + dg * (255 - a)) / 255, (bb * a + db * (255 - a)) / 255);
+					}
+				} else
+					*o = pv;
+			}
+		}
+		free(px);
+		if (x1 > x0 && y1 > y0) {
+			QRect d = {(int16_t)y0, (int16_t)x0, (int16_t)y1, (int16_t)x1};
+			dirty = dirty.right > dirty.left ? (QRect){MIN(dirty.top, d.top), MIN(dirty.left, d.left), MAX(dirty.bottom, d.bottom),
+				MAX(dirty.right, d.right)} : d;
+		}
+	}
+	if (p->shadow) {
+		p->shadow_state = 0;
+		port_shadow_sync(p, 1);
+	}
+	if (dirty.right > dirty.left)
+		qd_dirty(p, dirty);
+	MLOG("movie %08x in memory at %.3f drawn to %08x", m->tok, s, p->tok);
+}
+
+// ---- making movie files: not available ------------------------------------------------------------------
 
 #define NOMAKE(name, ret) static void sh_##name(PPC *c) { movies_error = unimpErr; if (getenv("PPC_DBG_MOVIE")) ppc_log(#name); RET(ret); }
 NOMAKE(CreateMovieFile, (uint32_t)cantCreateSingleForkFile)
-NOMAKE(NewMovieTrack, 0)
-NOMAKE(NewTrackMedia, 0)
-NOMAKE(BeginMediaEdits, (uint32_t)invalidMedia)
-NOMAKE(EndMediaEdits, (uint32_t)invalidMedia)
-NOMAKE(AddMediaSample, (uint32_t)invalidMedia)
-NOMAKE(InsertMediaIntoTrack, (uint32_t)invalidTrack)
 NOMAKE(InsertTrackSegment, (uint32_t)invalidTrack)
 NOMAKE(DeleteTrackSegment, (uint32_t)invalidTrack)
 NOMAKE(ScaleTrackSegment, (uint32_t)invalidTrack)
@@ -847,7 +1106,7 @@ static uint8_t *pixmap_bgra(uint32_t pmh, QRect r, int *w, int *h)
 				int rr = (q >> 10) & 31, gg = (q >> 5) & 31, bb = q & 31;
 				v = 0xffu << 24 | (uint32_t)(rr << 3 | rr >> 2) << 16 | (uint32_t)(gg << 3 | gg >> 2) << 8 | (uint32_t)(bb << 3 | bb >> 2);
 			} else
-				v = LD32(base + (uint32_t)(sy * rb + sx * 4)) | 0xff000000u;   // A R G B as a value
+				v = LD32(base + (uint32_t)(sy * rb + sx * 4));   // A R G B as a value (the alpha the pixels have)
 			out[(size_t)y * *w + x] = v;   // host word A R G B: bytes B G R A
 		}
 	return (uint8_t *)out;
@@ -894,15 +1153,20 @@ static uint32_t compress(uint32_t pmh, QRect r, uint32_t q, uint32_t ctype, uint
 	if (!px)
 		return (uint32_t)-50;
 	NSData *d;
-	if (ctype == 'raw ' || ctype == 0) {
+	if (getenv("PPC_DBG_ICM"))
+		ppc_log("compress asked for '%c%c%c%c'", ctype >> 24, ctype >> 16, ctype >> 8, ctype);
+	if (ctype != 'jpeg' && ctype != 'mjpa' && ctype != 'mjpb') {   // the rest: lossless, so keys and alpha survive
 		NSMutableData *m = [NSMutableData dataWithLength:(size_t)w * h * 4];
 		uint32_t *o = m.mutableBytes;
 		for (size_t i = 0; i < (size_t)w * h; i++)
 			o[i] = __builtin_bswap32(((uint32_t *)px)[i]);
 		d = m;
 		ctype = 'raw ';
-	} else
+	} else {
+		for (size_t i = 0; i < (size_t)w * h; i++)
+			((uint32_t *)px)[i] |= 0xff000000u;
 		d = jpeg_encode(px, w, h, codec_q(q)), ctype = 'jpeg';
+	}
 	free(px);
 	memcpy(G(data), d.bytes, d.length);
 	put_desc(desc, ctype, w, h, (uint32_t)d.length, q);
@@ -933,7 +1197,7 @@ static uint32_t decompress(uint32_t data, uint32_t desc, uint32_t pmh, QRect dst
 	if (ctype == 'raw ') {
 		uint8_t *b = malloc((size_t)w * h * 4);
 		for (size_t i = 0; i < (size_t)w * h; i++)
-			((uint32_t *)b)[i] = __builtin_bswap32(LD32(data + 4 * (uint32_t)i));
+			((uint32_t *)b)[i] = LD32(data + 4 * (uint32_t)i);   // big-endian A R G B: the host word blit takes
 		blit(p, dst, b, w, h, (size_t)w * 4);
 		free(b);
 		return 0;
@@ -951,6 +1215,35 @@ static uint32_t decompress(uint32_t data, uint32_t desc, uint32_t pmh, QRect dst
 	blit(p, dst, b, iw, ih, (size_t)iw * 4);
 	free(b);
 	return 0;
+}
+
+// a sample of a movie made in memory as host words A R G B
+static uint8_t *sample_bgra(KPSample *s, int *w, int *h)
+{
+	if (s->desc.length < 86)
+		return NULL;
+	const uint8_t *d = s->desc.bytes;
+	uint32_t ctype = (uint32_t)d[4] << 24 | d[5] << 16 | d[6] << 8 | d[7];
+	*w = d[32] << 8 | d[33];
+	*h = d[34] << 8 | d[35];
+	if (ctype == 'raw ') {
+		if (s->data.length < (size_t)*w * *h * 4)
+			return NULL;
+		uint32_t *b = malloc((size_t)*w * *h * 4);
+		const uint32_t *src = s->data.bytes;
+		for (size_t i = 0; i < (size_t)*w * *h; i++)
+			b[i] = __builtin_bswap32(src[i]);
+		return (uint8_t *)b;
+	}
+	CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)s->data, NULL);
+	CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+	if (src)
+		CFRelease(src);
+	if (!img)
+		return NULL;
+	uint8_t *b = cg_bgra(img, w, h);
+	CGImageRelease(img);
+	return b;
 }
 
 // a MatrixRecord applied to a rectangle (scale and translation)
