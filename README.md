@@ -27,5 +27,13 @@ is committed.
 - `tools/xref.py` answers which functions call an import or a function, by name or address.
 
 ## Status
-The program passes its start-up checks (system version, Display Manager, AGL, QuickTime, Speech Manager),
-reads its configuration, shows its splash and login screens on an 800x600 guest screen scaled to the display, and opens the easel after login; painting with the pencil works.
+Both architectures build and run. The program passes its start-up checks (system version, Display
+Manager, AGL, QuickTime, Speech Manager) on an 800x600 guest screen shown full screen and scaled. It plays
+its splash, takes a name at the login screen and opens the easel; the pencil, the paint brushes and the
+wacky brushes paint (the OpenGL ones through AGL offscreen contexts on CGL), with Mohawk's own sound mixer
+on the Sound Manager double-buffer.
+
+Not yet there (`tools/importcov.py` lists them): QuickTime movies (playback, the help demos, movie
+export), sound recording (SPB), the Note Allocator, graphics import/export components, the Desktop
+database comment calls, and some controls and menu attributes. Saving, the other tools and the slide
+show are untested.
