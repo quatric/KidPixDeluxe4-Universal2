@@ -856,6 +856,29 @@ static void sh_HMGetHelpMenu(PPC *c)
 }
 static void sh_SetMenuTitle(PPC *c) { Menu *m = M(A(0)); if (m) { memcpy(m->title, G(A(1)), LD8(A(1)) + 1); msync_(m); } }
 static void sh_CalcMenuSize(PPC *c) { (void)c; }
+// GetMenuTitle(menu, Str255 title) -> StringPtr
+static void sh_GetMenuTitle(PPC *c)
+{
+	Menu *m = M(A(0));
+	if (m && A(1))
+		memcpy(G(A(1)), m->title, m->title[0] + 1);
+	else if (A(1))
+		ST8(A(1), 0);
+	RET(A(1));
+}
+// CopyMenuTitleAsCFString(menu, CFStringRef *)
+static void sh_CopyMenuTitleAsCFString(PPC *c)
+{
+	extern uint32_t cf_make_string(NSString *s);
+	Menu *m = M(A(0));
+	if (!m) {
+		RET(-50);
+		return;
+	}
+	NSString *t = [[[NSString alloc] initWithBytes:m->title + 1 length:m->title[0] encoding:NSMacOSRomanStringEncoding] autorelease];
+	ST32(A(1), cf_make_string(t ?: @""));
+	RET(0);
+}
 
 static const ShimDef menushims[] = {
 	S(GetMenu), S(NewMenu), S(GetMenuHandle), S(GetMCEntry), S(GetMenuID), S(InsertMenu), S(DeleteMenu), S(DisposeMenu),
@@ -864,7 +887,7 @@ static const ShimDef menushims[] = {
 	S(EnableMenuItem), S(DisableMenuItem), S(IsMenuItemEnabled), S(CheckMenuItem), S(SetItemMark), S(GetItemMark),
 	S(SetItemCmd), S(GetItemCmd), S(SetItemStyle), S(SetMenuItemText), S(GetMenuItemText), S(SetMenuItemCommandID),
 	S(GetMenuItemCommandID), S(EnableMenuCommand), S(DisableMenuCommand), S(IsMenuCommandEnabled), S(MenuSelect),
-	S(MenuKey), S(MenuEvent), S(PopUpMenuSelect), S(HMGetHelpMenu), S(SetMenuTitle), S(CalcMenuSize),
+	S(MenuKey), S(MenuEvent), S(PopUpMenuSelect), S(HMGetHelpMenu), S(SetMenuTitle), S(CalcMenuSize), S(GetMenuTitle), S(CopyMenuTitleAsCFString),
 	{"MacAppendMenu", sh_AppendMenu}, {"MacInsertMenu", sh_InsertMenu}, {"MacDeleteMenu", sh_DeleteMenu},
 	{"EnableMenuItemIcon", sh_HiliteMenu}, {"CountMItems", sh_CountMenuItems}, {"EnableItem", sh_EnableMenuItem},
 	{"DisableItem", sh_DisableMenuItem}, {"GetMenuItemTextWithCFString", sh_HiliteMenu},

@@ -246,6 +246,8 @@ int32_t cev_send(uint32_t ev, uint32_t target)
 			if (!wants(h, e))
 				continue;
 			int32_t r = (int32_t)ppc_cb3(h->upp, callref, ev, h->user);
+			if (ppc_verbose > 1 && e->cls != 'mous')
+				ppc_log("Carbon event '%.4s' %u to handler %08x: %d", (char *)&(uint32_t){__builtin_bswap32(e->cls)}, e->kind, h->upp, r);
 			if (r != -9874)
 				return r;
 		}
@@ -282,6 +284,8 @@ void cev_dispatch(void)
 		return;
 	depth++;
 	int guard = 0;
+	if (ppc_verbose > 1 && qhead != qtail)
+		ppc_log("cev_dispatch: %d queued", (qtail - qhead + MAXEV) % MAXEV);
 	while (qhead != qtail && guard++ < 64) {
 		uint32_t ev = queue[qhead];
 		qhead = (qhead + 1) % MAXEV;

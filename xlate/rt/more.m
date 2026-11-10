@@ -499,6 +499,32 @@ static void sh_SetSpeechInfo(PPC *c)
 // ---- odds and ends ------------------------------------------------------------------------------------
 
 static void sh_PBFlushVolSync(PPC *c) { RET(0); }
+static void sh_SetPt(PPC *c) { ST16(A(0), A(2)); ST16(A(0) + 2, A(1)); }   // SetPt(Point *, h, v)
+static void sh_FMGetFontFamilyName(PPC *c) { SHIM_CALL("GetFontName", A(0), A(1)); RET(0); }
+static void sh_ActivateWindow(PPC *c) { RET(0); }   // the front window is the active one
+static void sh_ActiveNonFloatingWindow(PPC *c) { RET(SHIM_CALL("FrontNonFloatingWindow", 0)); }
+static void sh_SetEventMask(PPC *c) { (void)c; }
+// the menu bar of a full-screen program: hidden with the window that covers the screen
+static int menubar_shown = 1;
+static void sh_IsMenuBarVisible(PPC *c) { RET(menubar_shown); }
+static void sh_ShowMenuBar(PPC *c) { (void)c; menubar_shown = 1; }
+static void sh_HideMenuBar(PPC *c) { (void)c; menubar_shown = 0; }
+
+// FSSetCatalogInfo(const FSRef *, whichInfo, const FSCatalogInfo *): the Finder type and creator
+// (kFSCatInfoFinderInfo; finderInfo at 72); permissions and dates stay as the host has them
+static void sh_FSSetCatalogInfo(PPC *c)
+{
+	extern const char *fsref_path(uint32_t ref, char *out, size_t n);
+	extern void fs_set_type(const char *path, uint32_t type, uint32_t creator);
+	char p[1024];
+	if (!fsref_path(A(0), p, sizeof p)) {
+		RET(-43);
+		return;
+	}
+	if (A(1) & 0x800)
+		fs_set_type(p, LD32(A(2) + 72), LD32(A(2) + 76));
+	RET(0);
+}
 // screen depths: the screen is drawn at 32 bits, and any depth a program asks for is there
 static void sh_HasDepth(PPC *c)
 {
@@ -521,6 +547,7 @@ static void sh_GetSoundOutputInfo(PPC *c)
 		ST16(A(2) + 8, 2);
 		ST16(A(2) + 10, 16);
 		ST32(A(2) + 12, 44100u << 16);
+		ST32(A(2) + 16, 512);   // sampleCount: frames in a hardware buffer (Mohawk's mixer counts its position by it)
 		RET(0);
 		return;
 	case 'srat':   // siSampleRate
@@ -584,7 +611,8 @@ static void sh_CTab2Palette(PPC *c)
 }
 
 static const ShimDef more_shims[] = {
-	S(PBFlushVolSync), S(HasDepth), S(SetDepth), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
+	S(PBFlushVolSync), S(SetPt), S(FMGetFontFamilyName), S(ActivateWindow), S(ActiveNonFloatingWindow), S(SetEventMask),
+	S(IsMenuBarVisible), S(ShowMenuBar), S(HideMenuBar), S(FSSetCatalogInfo), S(HasDepth), S(SetDepth), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
 	S(NewPalette), S(DisposePalette), S(CTab2Palette),
 	S(p2cstrcpy), S(c2pstrcpy), S(FSGetVolumeInfo),
 	S(CFStringCreateWithCharactersNoCopy), S(CFStringGetSmallestEncoding), S(CFStringGetCString), S(CFStringCompare),
