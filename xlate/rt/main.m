@@ -96,6 +96,14 @@ int main(int argc, char **argv)
 		if (getenv("PPC_VDISPLAY"))
 			virtual_display();
 		[NSApp finishLaunching];
+		{   // a screen of a fixed size for the guest
+			extern int qd_fixed_w, qd_fixed_h, qd_fullscreen;
+			NSString *sz = getenv("PPC_SCREEN") ? @(getenv("PPC_SCREEN")) : NSBundle.mainBundle.infoDictionary[@"PPCScreenSize"];
+			if (sz && sscanf(sz.UTF8String, "%dx%d", &qd_fixed_w, &qd_fixed_h) == 2 && qd_fixed_w > 0 && qd_fixed_h > 0)
+				qd_fullscreen = !getenv("PPC_WINDOWED");
+			else
+				qd_fixed_w = qd_fixed_h = 0;
+		}
 		NSString *r = getenv("PPC_RSRC") ? @(getenv("PPC_RSRC"))
 			: [[NSBundle mainBundle] pathForResource:@"Application" ofType:@"rsrc"];
 		if (!r) {

@@ -38,8 +38,13 @@ int qd_global_x(double x) { return (int)floor(x - guest_frame().origin.x); }
 double qd_cocoa_x(int h) { return guest_frame().origin.x + h; }
 int qd_guest_screen_is_virtual(void) { return guest_display != 0; }
 
+// A program that wants a screen of a fixed size (Kid Pix: 800x600) sees one: its window that covers
+// that screen is shown full screen, scaled up (PPC_SCREEN=WxH, or PPCScreenSize in the Info.plist)
+int qd_fixed_w, qd_fixed_h;
 QRect qd_screen_rect(void)
 {
+	if (qd_fixed_w > 0 && qd_fixed_h > 0)
+		return (QRect){0, 0, (int16_t)qd_fixed_h, (int16_t)qd_fixed_w};
 	NSRect f = guest_frame();
 	return (QRect){0, 0, (int16_t)f.size.height, (int16_t)f.size.width};
 }

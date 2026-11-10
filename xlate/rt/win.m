@@ -744,6 +744,9 @@ void win_show(Win *w)
 		ppc_log("win_show %08x '%.*s': frame %.0f,%.0f %.0fx%.0f -> %.0f,%.0f %.0fx%.0f", w->tok, w->title[0], w->title + 1,
 			before.origin.x, before.origin.y, before.size.width, before.size.height, nw.frame.origin.x, nw.frame.origin.y,
 			nw.frame.size.width, nw.frame.size.height);
+	extern int qd_fixed_w, qd_fixed_h;
+	if (qd_fixed_w && w->frame.left <= 0 && w->frame.top <= 0 && w->frame.right >= qd_fixed_w && w->frame.bottom >= qd_fixed_h)
+		win_set_fullscreen(w, 1);   // the window that covers the fixed-size screen
 	win_invalidate(w, w->port->portRect);
 	wdef_render(w);
 	if (win_front(1) == w && !is_floating(w) && oldfront != w) {

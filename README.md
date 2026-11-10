@@ -27,5 +27,5 @@ is committed.
 - `tools/xref.py` answers which functions call an import or a function, by name or address.
 
 ## Status
-The program passes its start-up checks (system version, Display Manager, AGL, QuickTime, Speech
-Manager), reads its configuration and opens its full-screen window.
+The program passes its start-up checks (system version, Display Manager, AGL, QuickTime, Speech Manager),
+reads its configuration and shows its splash screen on an 800x600 guest screen scaled to the display.

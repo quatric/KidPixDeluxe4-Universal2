@@ -144,6 +144,7 @@ static void sh_StandardAlert(PPC *c)
 	a.messageText = A(1) ? [pstr_ns(A(1)) stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"] : @"";
 	if (A(2) && LD8(A(2)))
 		a.informativeText = [pstr_ns(A(2)) stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+	ppc_log("StandardAlert: %s / %s", a.messageText.UTF8String, a.informativeText.UTF8String ?: "");
 	uint32_t p = A(3);
 	NSString *def = @"OK", *cancel = nil, *other = nil;
 	int defItem = 1;

@@ -62,8 +62,16 @@ static void sh_Gestalt(PPC *c)
 	case 'dplv': v = 0x00020000; break;            // virtual memory on, as on Mac OS X
 	case 'sysu': v = 0; break;
 	default:
-		if (ppc_verbose)
-			ppc_log("Gestalt '%.4s': undefined", (char *)&(uint32_t){__builtin_bswap32(sel)});
+		if (ppc_verbose) {   // each selector once
+			static uint32_t seen[64];
+			int k = 0;
+			while (k < 64 && seen[k] && seen[k] != sel)
+				k++;
+			if (k < 64 && !seen[k]) {
+				seen[k] = sel;
+				ppc_log("Gestalt '%.4s': undefined", (char *)&(uint32_t){__builtin_bswap32(sel)});
+			}
+		}
 		RET(-5551);
 		return;
 	}

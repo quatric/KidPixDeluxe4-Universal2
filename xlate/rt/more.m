@@ -499,6 +499,13 @@ static void sh_SetSpeechInfo(PPC *c)
 // ---- odds and ends ------------------------------------------------------------------------------------
 
 static void sh_PBFlushVolSync(PPC *c) { RET(0); }
+// screen depths: the screen is drawn at 32 bits, and any depth a program asks for is there
+static void sh_HasDepth(PPC *c)
+{
+	int d = (int16_t)A(1);
+	RET(d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32 ? 0x80 + (d == 32 ? 5 : d == 16 ? 4 : 3) : 0);
+}
+static void sh_SetDepth(PPC *c) { RET(0); }
 // directory access privileges: a local volume has none to report (AppleShare only)
 static void sh_PBHGetDirAccessSync(PPC *c) { RET(-50); }
 static void sh_PBHSetDirAccessSync(PPC *c) { RET(-50); }
@@ -577,7 +584,7 @@ static void sh_CTab2Palette(PPC *c)
 }
 
 static const ShimDef more_shims[] = {
-	S(PBFlushVolSync), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
+	S(PBFlushVolSync), S(HasDepth), S(SetDepth), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
 	S(NewPalette), S(DisposePalette), S(CTab2Palette),
 	S(p2cstrcpy), S(c2pstrcpy), S(FSGetVolumeInfo),
 	S(CFStringCreateWithCharactersNoCopy), S(CFStringGetSmallestEncoding), S(CFStringGetCString), S(CFStringCompare),
