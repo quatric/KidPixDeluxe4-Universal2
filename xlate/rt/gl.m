@@ -29,7 +29,8 @@ typedef struct {
 	GLuint fbo, color, depth;
 	int w, h;
 	uint32_t base, rowbytes;
-	int attached;
+	int attached, depth16, need_upload;
+	void *snap;   // the pixels as uploaded, in GL's order and format
 } GCtx;
 
 enum { MAXOBJ = 256 };
@@ -135,32 +136,70 @@ static void sh_aglCreateContext(PPC *c)
 }
 
 // the pixels of the guest's buffer into the colour texture, and back
+// a 32-bit buffer is ARGB, a 16-bit one xRGB 1555, both big-endian, rows from the top. The guest's pixels go
+// up before the first drawing after a flush (QuickDraw may have drawn in between); on a flush only the pixels
+// the drawing changed come back, so that what QuickDraw drew meanwhile stays.
 static void upload(GCtx *g)
 {
 	if (!g->attached || !g->base)
 		return;
-	uint32_t *tmp = malloc((size_t)g->w * g->h * 4);
-	for (int y = 0; y < g->h; y++)   // GL's rows go up from the bottom
-		memcpy(tmp + (size_t)(g->h - 1 - y) * g->w, G(g->base + (uint32_t)y * g->rowbytes), (size_t)g->w * 4);
+	g->need_upload = 0;
+	size_t n = (size_t)g->w * g->h;
 	glBindTexture(GL_TEXTURE_RECTANGLE_ARB, g->color);
-	glTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8, tmp);
+	if (g->depth16) {
+		uint16_t *t = g->snap;
+		for (int y = 0; y < g->h; y++) {
+			uint16_t *d = t + (size_t)(g->h - 1 - y) * g->w;
+			uint32_t r = g->base + (uint32_t)y * g->rowbytes;
+			for (int x = 0; x < g->w; x++)
+				d[x] = (uint16_t)LD16(r + 2 * (uint32_t)x) | 0x8000;
+		}
+		glTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_SHORT_1_5_5_5_REV, t);
+	} else {
+		uint32_t *t = g->snap;
+		for (int y = 0; y < g->h; y++)   // GL's rows go up from the bottom
+			memcpy(t + (size_t)(g->h - 1 - y) * g->w, G(g->base + (uint32_t)y * g->rowbytes), (size_t)g->w * 4);
+		glTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8, t);
+	}
+	(void)n;
 	glBindTexture(GL_TEXTURE_RECTANGLE_ARB, 0);
-	free(tmp);
 }
 
 static void readback(GCtx *g)
 {
-	if (!g->attached || !g->base)
-		return;
-	uint32_t *tmp = malloc((size_t)g->w * g->h * 4);
+	if (!g->attached || !g->base || g->need_upload)
+		return;   // nothing drawn since the last flush
 	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, g->fbo);
-	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	glPixelStorei(GL_PACK_ALIGNMENT, 2);
 	glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-	glReadPixels(0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8, tmp);
-	for (int y = 0; y < g->h; y++)
-		memcpy(G(g->base + (uint32_t)y * g->rowbytes), tmp + (size_t)(g->h - 1 - y) * g->w, (size_t)g->w * 4);
-	free(tmp);
+	if (g->depth16) {
+		uint16_t *tmp = malloc((size_t)g->w * g->h * 2), *sn = g->snap;
+		glReadPixels(0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_SHORT_1_5_5_5_REV, tmp);
+		for (int y = 0; y < g->h; y++) {
+			size_t o = (size_t)(g->h - 1 - y) * g->w;
+			uint32_t r = g->base + (uint32_t)y * g->rowbytes;
+			for (int x = 0; x < g->w; x++)
+				if ((tmp[o + x] ^ sn[o + x]) & 0x7fff)
+					ST16(r + 2 * (uint32_t)x, tmp[o + x] & 0x7fff);
+		}
+		free(tmp);
+	} else {
+		uint32_t *tmp = malloc((size_t)g->w * g->h * 4), *sn = g->snap;
+		glReadPixels(0, 0, g->w, g->h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8, tmp);
+		for (int y = 0; y < g->h; y++) {
+			size_t o = (size_t)(g->h - 1 - y) * g->w;
+			uint32_t *row = G(g->base + (uint32_t)y * g->rowbytes);
+			for (int x = 0; x < g->w; x++)
+				if (tmp[o + x] != sn[o + x])
+					row[x] = tmp[o + x];
+		}
+		free(tmp);
+	}
+	g->need_upload = 1;
 }
+
+// before drawing: the guest's pixels, if they may have changed since the last flush
+static void before_draw(void);
 
 static void make_current(uint32_t t)
 {
@@ -181,8 +220,9 @@ static void sh_aglSetOffScreen(PPC *c)
 	}
 	int w = (int)A(1), h = (int)A(2);
 	uint32_t rb = A(3), base = A(4);
-	if (rb < (uint32_t)w * 4)
-		ppc_log("aglSetOffScreen: %d bytes a row for %d pixels: only 32-bit buffers are handled", rb, w);
+	int d16 = rb < (uint32_t)w * 4;
+	if (d16 && rb < (uint32_t)w * 2)
+		ppc_log("aglSetOffScreen: %d bytes a row for %d pixels: only 16- and 32-bit buffers are handled", rb, w);
 	CGLContextObj prev = CGLGetCurrentContext();
 	CGLSetCurrentContext(g->cgl);
 	if (!g->fbo || g->w != w || g->h != h) {
@@ -209,12 +249,15 @@ static void sh_aglSetOffScreen(PPC *c)
 			glViewport(0, 0, w, h);   // as AGL does on the first attach
 		g->w = w;
 		g->h = h;
+		free(g->snap);
+		g->snap = malloc((size_t)w * h * 4);
 	}
 	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, g->fbo);
 	g->base = base;
 	g->rowbytes = rb;
+	g->depth16 = d16;
 	g->attached = 1;
-	upload(g);
+	g->need_upload = 1;
 	if (ppc_verbose > 1)
 		ppc_log("aglSetOffScreen %dx%d rowbytes %u at %08x", w, h, rb, base);
 	CGLSetCurrentContext(prev);
@@ -228,7 +271,7 @@ static void sh_aglSetCurrentContext(PPC *c)
 	GCtx *g = ctx_of(A(0));
 	make_current(A(0));
 	if (g)
-		upload(g);
+		g->need_upload = 1;
 	RET(1);
 }
 
@@ -252,6 +295,7 @@ static void sh_aglDestroyContext(PPC *c)
 	CGLSetCurrentContext(NULL);
 	CGLReleaseContext(g->cgl);
 	ctxs[LD32(A(0) + 4)] = NULL;
+	free(g->snap);
 	free(g);
 	ST32(A(0), 0);
 	gfree(A(0));
@@ -270,12 +314,19 @@ static void sh_glFinish(PPC *c) { (void)c; glFinish(); flush_current(); }
 
 // ---- GL ---------------------------------------------------------------------------------------------
 
+static void before_draw(void)
+{
+	GCtx *g = ctx_of(cur_ctx);
+	if (g && g->need_upload)
+		upload(g);
+}
+
 #define ON (cur_ctx != 0)
-static void sh_glBegin(PPC *c) { if (ON) glBegin(A(0)); }
+static void sh_glBegin(PPC *c) { if (ON) { before_draw(); glBegin(A(0)); } }
 static void sh_glEnd(PPC *c) { (void)c; if (ON) glEnd(); }
 static void sh_glBindTexture(PPC *c) { if (ON) glBindTexture(A(0), A(1)); }
 static void sh_glBlendFunc(PPC *c) { if (ON) glBlendFunc(A(0), A(1)); }
-static void sh_glCallList(PPC *c) { if (ON) glCallList(A(0)); }
+static void sh_glCallList(PPC *c) { if (ON) { before_draw(); glCallList(A(0)); } }
 static void sh_glColor3f(PPC *c) { if (ON) glColor3f(F(0), F(1), F(2)); }
 static void sh_glColor4f(PPC *c) { if (ON) glColor4f(F(0), F(1), F(2), F(3)); }
 static void sh_glColor3ub(PPC *c) { if (ON) glColor3ub((GLubyte)A(0), (GLubyte)A(1), (GLubyte)A(2)); }
@@ -301,7 +352,7 @@ static void sh_glPushAttrib(PPC *c) { if (ON) glPushAttrib(A(0)); }
 static void sh_glPopAttrib(PPC *c) { (void)c; if (ON) glPopAttrib(); }
 static void sh_glPushMatrix(PPC *c) { (void)c; if (ON) glPushMatrix(); }
 static void sh_glPopMatrix(PPC *c) { (void)c; if (ON) glPopMatrix(); }
-static void sh_glRecti(PPC *c) { if (ON) glRecti((GLint)A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3)); }
+static void sh_glRecti(PPC *c) { if (ON) { before_draw(); glRecti((GLint)A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3)); } }
 static void sh_glRotatef(PPC *c) { if (ON) glRotatef(F(0), F(1), F(2), F(3)); }
 static void sh_glScaled(PPC *c) { if (ON) glScaled(D(0), D(1), D(2)); }
 static void sh_glScalef(PPC *c) { if (ON) glScalef(F(0), F(1), F(2)); }
@@ -513,7 +564,7 @@ static void sh_gluDisk(PPC *c)
 	// gluDisk(quad, double inner, double outer, GLint slices, GLint loops): the doubles fill r4..r7
 	GLUquadric *q = obj_of(A(0), 'GLUq');
 	if (q && ON)
-		gluDisk(q, D(0), D(1), (GLint)A(5), (GLint)A(6));
+		before_draw(), gluDisk(q, D(0), D(1), (GLint)A(5), (GLint)A(6));
 }
 
 // tessellators: the guest's callbacks are called through host trampolines; the
@@ -626,6 +677,7 @@ static void sh_gluTessBeginPolygon(PPC *c)
 		t->coords = malloc(t->capcoords * sizeof *t->coords);
 	}
 	cur_tess = t;
+	before_draw();
 	gluTessBeginPolygon(t->t, (void *)(uintptr_t)A(1));
 }
 
