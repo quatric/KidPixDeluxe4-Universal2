@@ -67,7 +67,7 @@ def main():
         try:
             return int(s, 16)
         except ValueError:
-            return next(a for a, (nm, _) in funcs.items() if nm == s or nm.startswith(s + '__'))
+            return next(a for a, (nm, _) in funcs.items() if nm == s or nm.startswith(s + '__') or nm.startswith(s))
 
     if cmd == 'import':
         want = set(sys.argv[3:])

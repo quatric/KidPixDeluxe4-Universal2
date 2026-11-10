@@ -770,17 +770,10 @@ static void sh_OpenPicture(PPC *c)
 static void put16(NSMutableData *d, uint16_t v) { uint8_t b[2] = {v >> 8, (uint8_t)v}; [d appendBytes:b length:2]; }
 static void put32(NSMutableData *d, uint32_t v) { put16(d, v >> 16); put16(d, (uint16_t)v); }
 
-static void sh_ClosePicture(PPC *c)
+// a picture of 32-bit pixels (bytes A R G B, rows of rowBytes) framed by f: into handle h (sized to fit)
+void pict_from_pixels(uint32_t h, QRect f, const uint8_t *pix, int32_t rowBytes)
 {
-	Port *p = qd_port;
-	QDPict *pic = recording;
-	if (!pic)
-		return;
-	if (p && p->rec_pic == pic)
-		p->rec_pic = NULL;
-	recording = NULL;
-	QRect f = pic->frame;
-	int w = f.right - f.left, h = f.bottom - f.top;
+	int w = f.right - f.left, hh = f.bottom - f.top;
 	NSMutableData *d = [NSMutableData data];
 	put16(d, 0);
 	put16(d, f.top); put16(d, f.left); put16(d, f.bottom); put16(d, f.right);
@@ -800,9 +793,8 @@ static void sh_ClosePicture(PPC *c)
 	put16(d, f.top); put16(d, f.left); put16(d, f.bottom); put16(d, f.right);
 	put16(d, f.top); put16(d, f.left); put16(d, f.bottom); put16(d, f.right);
 	put16(d, 0);
-	Port *sh = pic->shadow;
-	for (int y = 0; y < h; y++)
-		[d appendBytes:G(sh->pix + y * sh->rowBytes) length:rb];
+	for (int y = 0; y < hh; y++)
+		[d appendBytes:pix + (size_t)y * rowBytes length:rb];
 	if (d.length & 1)
 		[d appendBytes:"" length:1];
 	put16(d, 0x00ff);
@@ -810,8 +802,21 @@ static void sh_ClosePicture(PPC *c)
 	uint16_t sz = d.length > 0xffff ? 0xffff : (uint16_t)d.length;
 	b[0] = sz >> 8;
 	b[1] = (uint8_t)sz;
-	HSetSize(pic->h, (uint32_t)d.length);
-	memcpy(G(HP(pic->h)), d.bytes, d.length);
+	HSetSize(h, (uint32_t)d.length);
+	memcpy(G(HP(h)), d.bytes, d.length);
+}
+
+static void sh_ClosePicture(PPC *c)
+{
+	Port *p = qd_port;
+	QDPict *pic = recording;
+	if (!pic)
+		return;
+	if (p && p->rec_pic == pic)
+		p->rec_pic = NULL;
+	recording = NULL;
+	Port *sh = pic->shadow;
+	pict_from_pixels(pic->h, pic->frame, (const uint8_t *)G(sh->pix), sh->rowBytes);
 	gfree(sh->pix);
 	port_free(sh);
 	free(pic);

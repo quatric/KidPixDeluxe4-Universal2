@@ -197,6 +197,18 @@ static void get_type(const char *path, uint32_t *type, uint32_t *creator, uint16
 			*type = 'TEXT';
 		else if ([ext isEqualToString:@"pict"] || [ext isEqualToString:@"pct"])
 			*type = 'PICT';
+		else {
+			static NSDictionary *types;
+			if (!types)
+				types = [@{@"mov": @"MooV", @"mp4": @"mpg4", @"m4v": @"M4V ", @"jpg": @"JPEG", @"jpeg": @"JPEG",
+					@"gif": @"GIFf", @"png": @"PNGf", @"bmp": @"BMPf", @"tif": @"TIFF", @"tiff": @"TIFF",
+					@"aif": @"AIFF", @"aiff": @"AIFF", @"wav": @"WAVE", @"mp3": @"MPG3", @"swf": @"SWFL",
+					@"rtf": @"RTF ", @"pdf": @"PDF "} retain];
+			NSString *t = types[ext];
+			if (t)
+				*type = (uint32_t)[t characterAtIndex:0] << 24 | (uint32_t)[t characterAtIndex:1] << 16 |
+					(uint32_t)[t characterAtIndex:2] << 8 | [t characterAtIndex:3];
+		}
 	}
 }
 

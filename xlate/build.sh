@@ -43,14 +43,14 @@ for ARCH in ${ARCHS:-arm64 x86_64}; do
 		if [ ! -f $o ] || [ $f -nt $o ] || [ -n "$(find xlate/rt -name '*.h' -newer $o)" ]; then
 			echo "cc[$ARCH] $f"
 			ARC=-fno-objc-arc
-			case $(basename $f) in ae.m|nav.m) ARC=-fobjc-arc ;; esac
+			case $(basename $f) in ae.m|nav.m|movie.m) ARC=-fobjc-arc ;; esac
 			$CC -O1 -g -Wall -Wno-unused-function -Wno-deprecated-declarations $ARC -fno-strict-aliasing -Ixlate/rt -c $f -o $o
 		fi
 	done
 	if [ $ARCH = arm64 ]; then XO="$OUT/x/*.c.o $OUT/x/blob.S.o"; else XO="$OUT/x/*.c$SUF $OUT/x/blob.S$SUF"; fi
 	$CC -o "$OUT/$EXE.$ARCH" $RTD/*.o $XO \
 		-framework AppKit -framework Foundation -framework Carbon -framework CoreText -framework ImageIO \
-		-framework AudioToolbox -framework AVFoundation -framework QuartzCore -framework PDFKit \
+		-framework AudioToolbox -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework PDFKit \
 		-framework IOKit -framework GameController -framework OpenGL -Wl,-w
 done
 set --
@@ -65,8 +65,26 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$OUT/$EXE" "$APP/Contents/MacOS/$EXE"
 cp "$ORIG/..namedfork/rsrc" "$APP/Contents/Resources/Application.rsrc"
 ABS=$(cd "$GAME" && pwd)
+# the clip-art movies are Sorenson Video, which macOS no longer decodes: H.264 copies, same names
+# (needs ffmpeg; without it the movies keep their sound but show no picture)
+MOV=build/movies/QTmovies
+if command -v ffmpeg >/dev/null; then
+	mkdir -p $MOV
+	for m in "$GAME"/QTmovies/*.mov; do
+		o="$MOV/$(basename "$m")"
+		[ -f "$o" ] && [ "$o" -nt "$m" ] && continue
+		if ffprobe -v error -show_entries stream=codec_tag_string -of csv=p=0 "$m" | grep -q SVQ; then
+			echo "convert $(basename "$m")"
+			ffmpeg -v error -y -i "$m" -map 0 -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -c:a copy "$o.tmp.mov"
+			mv "$o.tmp.mov" "$o"
+		else
+			cp "$m" "$o"
+		fi
+	done
+fi
 ls -A "$GAME" | while read f; do
 	case "$f" in "$NAME"|.DS_Store|Mac_Reg|Users) continue ;; esac
+	if [ "$f" = QTmovies ] && [ -d $MOV ]; then ditto $MOV "$APP/Contents/Resources/QTmovies"; continue; fi
 	if [ -n "$STANDALONE" ]; then ditto "$GAME/$f" "$APP/Contents/Resources/$f"
 	else ln -s "$ABS/$f" "$APP/Contents/Resources/$f"; fi
 done

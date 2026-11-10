@@ -641,7 +641,7 @@ static inline int bm_bit(BM *b, int x, int y)
 	return ((v >> 8) & 255) + ((v >> 16) & 255) + ((v >> 24) & 255) < 384;
 }
 
-static Port *port_of_bits(uint32_t bits)
+Port *port_of_bits(uint32_t bits)
 {
 	Port *p = hm_get(&ports_by_pix, bits);
 	if (p)

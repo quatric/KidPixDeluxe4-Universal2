@@ -47,6 +47,7 @@ typedef struct Port {
 	int exposed;
 } Port;
 void port_shadow_sync(Port *p, int for_guest);   // for_guest: before the guest reads the shadow
+Port *port_of_bits(uint32_t bits);         // the port whose PixMap (or BitMap) is at bits
 
 extern Port *qd_port;                 // the current port
 Port *PORT(uint32_t tok);
