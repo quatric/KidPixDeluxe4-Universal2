@@ -92,6 +92,8 @@ mkdir -p "$APP/Contents/Resources/Users"
 $PY -I xlate/mkinfo.py "$ORIG" "$EXE" "$NAME" "$APP"
 # the program asks for an 800x600 screen: it gets one, scaled up to the display
 /usr/libexec/PlistBuddy -c "Add :PPCScreenSize string 800x600" "$APP/Contents/Info.plist"
+# the child records their own sounds
+/usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Kid Pix records the sounds you make for your pictures.'" "$APP/Contents/Info.plist"
 V=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
 for K in CFBundleShortVersionString CFBundleVersion; do
 	/usr/libexec/PlistBuddy -c "Set :$K $V${VERSION_SUFFIX--U2B}" "$APP/Contents/Info.plist"

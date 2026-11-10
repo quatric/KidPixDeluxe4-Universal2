@@ -503,9 +503,11 @@ static void work(Chan *ch)
 }
 
 // every channel's queue, and the sounds the render thread let go
+void spb_service(void);
 void snd_service(void)
 {
 	static int busy;
+	spb_service();
 	if (busy || !chans)
 		return;
 	busy = 1;
