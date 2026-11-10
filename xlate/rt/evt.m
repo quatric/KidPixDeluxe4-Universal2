@@ -290,6 +290,7 @@ static void write_event(uint32_t a, Ev *e)
 
 void timers_run(void);
 void cev_dispatch(void);
+void cev_mouse_poll(void);
 
 static int get_event(uint16_t mask, uint32_t evp, double wait)
 {
@@ -298,6 +299,7 @@ static int get_event(uint16_t mask, uint32_t evp, double wait)
 		ev_pump(0);
 		timers_run();
 		cev_dispatch();
+		cev_mouse_poll();
 		Ev e;
 		int got = take(mask, &e, 1) || update_event(mask, &e);
 		if (got) {
@@ -503,7 +505,6 @@ static void sh_IsCmdChar(PPC *c)
 }
 
 // Carbon events (event objects, handlers, the queue) are in cevent.m
-static void sh_ConvertEventRefToEventRecord(PPC *c) { RET(0); }
 static void sh_GetCurrentEventLoop(PPC *c) { RET(1); }
 static void sh_GetApplicationEventTarget(PPC *c) { RET(2); }
 
@@ -555,7 +556,6 @@ static void sh_GetKeys(PPC *c)
 static const ShimDef evshims[] = {
 	S(WaitNextEvent), S(GetNextEvent), S(StillDown), S(Button), S(WaitMouseUp), S(WaitMouseMoved), S(GetMouse), S(GetGlobalMouse),
 	S(TickCount), S(GetDblTime), S(GetCurrentKeyModifiers), S(Delay), S(FlushEvents), S(SysBeep), S(IsCmdChar),
-	S(ConvertEventRefToEventRecord),
 	S(GetCurrentEventLoop), S(GetApplicationEventTarget), {"NewEventHandlerUPP", sh_upp_keep},
 	S(EventAvail), S(GetKeys), S(TrackMouseLocation), S(TrackMouseLocationWithOptions),
 };

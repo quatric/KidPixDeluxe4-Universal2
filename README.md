@@ -28,4 +28,4 @@ is committed.
 
 ## Status
 The program passes its start-up checks (system version, Display Manager, AGL, QuickTime, Speech Manager),
-reads its configuration and shows its splash screen on an 800x600 guest screen scaled to the display.
+reads its configuration, shows its splash and login screens on an 800x600 guest screen scaled to the display, and opens the easel (log in with Return).

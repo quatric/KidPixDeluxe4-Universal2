@@ -4,6 +4,8 @@
 // (WaitNextEvent, GetNextEvent) dispatches what was posted, as Carbon's does.
 #import <AppKit/AppKit.h>
 #include "ppcrt.h"
+#include "qd.h"
+#include "win.h"
 
 enum { MAXEV = 1024, MAXH = 256 };
 
@@ -291,7 +293,93 @@ void cev_dispatch(void)
 
 int cev_pending(void) { return qhead != qtail; }
 
+// ---- the mouse: moved and dragged events, as the window server would send them ------------------------
+
+// mouse events as Carbon events (kEventParamMouseLocation 'mloc' typeQDPoint, kEventParamKeyModifiers 'kmod')
+static uint32_t mouse_event(uint32_t kind, QPoint p, QPoint delta)
+{
+	uint32_t ev = cev_new('mous', kind);
+	uint8_t pt[4] = {(uint8_t)(p.v >> 8), (uint8_t)p.v, (uint8_t)(p.h >> 8), (uint8_t)p.h};
+	cev_set_param(ev, 'mloc', 'QDpt', 4, pt);
+	uint8_t d[4] = {(uint8_t)(delta.v >> 8), (uint8_t)delta.v, (uint8_t)(delta.h >> 8), (uint8_t)delta.h};
+	cev_set_param(ev, 'mdta', 'QDpt', 4, d);
+	uint32_t m = ev_modifiers();
+	uint8_t mb[4] = {(uint8_t)(m >> 24), (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m};
+	cev_set_param(ev, 'kmod', 'magn', 4, mb);
+	uint8_t btn[2] = {0, 1};
+	cev_set_param(ev, 'mbtn', 'mbtn', 2, btn);
+	return ev;
+}
+
+// from the event loop: a mouse that moved since the last look goes to the mouse-moved (or -dragged) handlers
+void cev_mouse_poll(void)
+{
+	static QPoint last = {-32768, -32768};
+	if (depth)
+		return;
+	QPoint p = ev_mouse_global();
+	if (p.h == last.h && p.v == last.v)
+		return;
+	QPoint d = {(int16_t)(last.v == -32768 ? 0 : p.v - last.v), (int16_t)(last.h == -32768 ? 0 : p.h - last.h)};
+	last = p;
+	int any = 0;
+	uint32_t kind = ev_button_down() ? 6 : 5;   // kEventMouseDragged, kEventMouseMoved
+	for (int k = 0; k < nhs && !any; k++)
+		for (int i = 0; i < hs[k].ntypes; i++)
+			if (hs[k].types[2 * i] == 'mous' && hs[k].types[2 * i + 1] == kind)
+				any = 1;
+	if (!any)
+		return;
+	depth++;
+	uint32_t ev = mouse_event(kind, p, d);
+	cev_send(ev, 0);
+	ev_release(ev);
+	depth--;
+}
+
+// ConvertEventRefToEventRecord(EventRef, EventRecord *): mouse and keyboard events have classic forms
+static void sh_ConvertEventRefToEventRecord(PPC *c)
+{
+	CEvent *e = ev_of(A(0));
+	uint32_t r = A(1);
+	if (!e || !r) {
+		RET(0);
+		return;
+	}
+	uint16_t what = 0;
+	uint32_t msg = 0;
+	if (e->cls == 'mous') {
+		switch (e->kind) {
+		case 1: what = 1; break;   // mouseDown
+		case 2: what = 2; break;   // mouseUp
+		case 5: case 6: what = 15; msg = 0xFA000000; break;   // osEvt, mouseMovedMessage
+		default: break;
+		}
+	}
+	if (!what) {
+		RET(0);
+		return;
+	}
+	QPoint p = ev_mouse_global();
+	uint32_t m = ev_modifiers();
+	for (int i = 0; i < e->np; i++) {
+		if (e->p[i].name == 'mloc' && e->p[i].size >= 4) {
+			p.v = (int16_t)(e->p[i].data[0] << 8 | e->p[i].data[1]);
+			p.h = (int16_t)(e->p[i].data[2] << 8 | e->p[i].data[3]);
+		} else if (e->p[i].name == 'kmod' && e->p[i].size >= 4)
+			m = (uint32_t)e->p[i].data[2] << 8 | e->p[i].data[3];
+	}
+	ST16(r, what);
+	ST32(r + 2, msg);
+	ST32(r + 6, SHIM_CALL("TickCount", 0));
+	ST16(r + 10, (uint16_t)p.v);
+	ST16(r + 12, (uint16_t)p.h);
+	ST16(r + 14, (uint16_t)m);
+	RET(1);
+}
+
 static const ShimDef cev_shims[] = {
+	S(ConvertEventRefToEventRecord),
 	S(CreateEvent), S(RetainEvent), S(ReleaseEvent), S(GetEventClass), S(GetEventKind), S(GetEventTime),
 	S(SetEventParameter), S(GetEventParameter), S(InstallEventHandler), S(AddEventTypesToHandler), S(RemoveEventHandler),
 	S(CallNextEventHandler), S(SendEventToEventTarget), S(PostEventToQueue),
