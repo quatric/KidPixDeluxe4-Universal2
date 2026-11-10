@@ -1,0 +1,6 @@
+orig/
+build/
+analysis/
+__pycache__/
+*.dmg
+.DS_Store
