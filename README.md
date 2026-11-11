@@ -29,11 +29,12 @@ is committed.
 ## Status
 Both architectures build and run. The program passes its start-up checks (system version, Display
 Manager, AGL, QuickTime, Speech Manager) on an 800x600 guest screen shown full screen and scaled. It plays
-its splash, takes a name at the login screen and opens the easel; the pencil, the paint brushes and the
-wacky brushes paint (the OpenGL ones through AGL offscreen contexts on CGL), with Mohawk's own sound mixer
-on the Sound Manager double-buffer.
+its splash, takes a name at the login screen and opens the easel. Tested and working: the pencil, the
+paint brushes and the wacky brushes (the OpenGL ones through AGL offscreen contexts on CGL), the paint
+bucket, text, stickers and animations (Flash art drawn through GL into movies made in memory, shown with
+their alpha over the page), rubber stamps, backgrounds, the eraser, undo, saving and opening pictures, and
+the slide show (adding a saved picture to a slide and playing it). Sound plays through Mohawk's own mixer
+on the Sound Manager double-buffer; recording uses an AudioQueue and music the DLS synth.
 
-Not yet there (`tools/importcov.py` lists them): QuickTime movies (playback, the help demos, movie
-export), sound recording (SPB), the Note Allocator, graphics import/export components, the Desktop
-database comment calls, and some controls and menu attributes. Saving, the other tools and the slide
-show are untested.
+Not yet there: writing QuickTime movie files (the slide show's movie export reports an error), and parts
+of the program not tried yet (printing, the help demos, every tool option).
