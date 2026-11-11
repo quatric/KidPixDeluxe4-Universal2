@@ -347,6 +347,160 @@ static int fork_fd(int16_t ref)
 	return forks[i].fd - 1;
 }
 
+
+// ParseAIFFHeader(short fRefNum, SoundComponentData *sndInfo, unsigned long *numFrames, unsigned long *dataOffset):
+// reads the FORM AIFF/AIFC header of the open file and leaves its position at the first sample
+static double aiff_extended(const uint8_t *p)
+{
+	int e = ((p[0] & 0x7f) << 8) | p[1];
+	uint64_t m = 0;
+	for (int i = 0; i < 8; i++)
+		m = m << 8 | p[2 + i];
+	double v = e == 0 && m == 0 ? 0 : ldexp((double)m, e - 16383 - 63);
+	return p[0] & 0x80 ? -v : v;
+}
+
+static void sh_ParseAIFFHeader(PPC *c)
+{
+	int fd = fork_fd((int16_t)A(0));
+	if (fd < 0) {
+		RET(-51);
+		return;
+	}
+	uint8_t h[12];
+	if (pread(fd, h, 12, 0) != 12 || memcmp(h, "FORM", 4) || (memcmp(h + 8, "AIFF", 4) && memcmp(h + 8, "AIFC", 4))) {
+		RET(-206);   // badFileFormat
+		return;
+	}
+	BOOL aifc = !memcmp(h + 8, "AIFC", 4);
+	off_t pos = 12;
+	int have_comm = 0;
+	uint16_t chans = 0, bits = 0;
+	uint32_t frames = 0, ctype = 'twos';
+	double rate = 0;
+	uint32_t dataoff = 0;
+	for (;;) {
+		uint8_t ch[8];
+		if (pread(fd, ch, 8, pos) != 8)
+			break;
+		uint32_t len = ch[4] << 24 | ch[5] << 16 | ch[6] << 8 | ch[7];
+		if (!memcmp(ch, "COMM", 4)) {
+			uint8_t cm[26];
+			if (len < 18 || pread(fd, cm, len < 26 ? len : 26, pos + 8) < 18)
+				break;
+			chans = cm[0] << 8 | cm[1];
+			frames = (uint32_t)cm[2] << 24 | cm[3] << 16 | cm[4] << 8 | cm[5];
+			bits = cm[6] << 8 | cm[7];
+			rate = aiff_extended(cm + 8);
+			if (aifc && len >= 22) {
+				uint32_t t = (uint32_t)cm[18] << 24 | cm[19] << 16 | cm[20] << 8 | cm[21];
+				ctype = t == 'NONE' ? 'twos' : t == 'sowt' ? 'sowt' : t;
+			}
+			have_comm = 1;
+		} else if (!memcmp(ch, "SSND", 4)) {
+			uint8_t so[8];
+			if (pread(fd, so, 8, pos + 8) != 8)
+				break;
+			dataoff = (uint32_t)(pos + 16 + ((uint32_t)so[0] << 24 | so[1] << 16 | so[2] << 8 | so[3]));
+			if (have_comm)
+				break;
+		}
+		pos += 8 + len + (len & 1);
+	}
+	if (!have_comm || !dataoff) {
+		RET(-206);
+		return;
+	}
+	uint32_t sd = A(1);
+	if (sd) {
+		ST32(sd, 0);                       // flags
+		ST32(sd + 4, ctype);               // format
+		ST16(sd + 8, chans);               // numChannels
+		ST16(sd + 10, bits);               // sampleSize
+		ST32(sd + 12, (uint32_t)(rate * 65536.0));   // sampleRate, Fixed
+		ST32(sd + 16, frames);             // sampleCount
+		ST32(sd + 20, 0);                  // buffer
+		ST32(sd + 24, 0);                  // reserved
+	}
+	if (A(2))
+		ST32(A(2), frames);
+	if (A(3))
+		ST32(A(3), dataoff);
+	lseek(fd, dataoff, SEEK_SET);
+	ppc_log("ParseAIFFHeader: %u ch %u bits %.0f Hz %u frames, data at %u", chans, bits, rate, frames, dataoff);
+	RET(0);
+}
+
+
+static void aiff_put_extended(uint8_t *p, double v)
+{
+	memset(p, 0, 10);
+	if (v <= 0)
+		return;
+	int e;
+	double m = frexp(v, &e);   // v = m * 2^e, m in [0.5, 1)
+	uint64_t mant = (uint64_t)ldexp(m, 64);
+	int ex = e - 1 + 16383;
+	p[0] = (uint8_t)(ex >> 8);
+	p[1] = (uint8_t)ex;
+	for (int i = 0; i < 8; i++)
+		p[2 + i] = (uint8_t)(mant >> (56 - 8 * i));
+}
+
+static void be32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+
+// SetupAIFFHeader(short fRefNum, short numChannels, UnsignedFixed sampleRate, short sampleSize, OSType compressionType,
+// unsigned long numBytes, unsigned long numFrames): writes the FORM/COMM/SSND headers at the start of the open file;
+// a new file is left at the first sample, one that has samples keeps its position
+static void sh_SetupAIFFHeader(PPC *c)
+{
+	int fd = fork_fd((int16_t)A(0));
+	if (fd < 0) {
+		RET(-51);
+		return;
+	}
+	uint16_t chans = (uint16_t)A(1), bits = (uint16_t)A(3);
+	double rate = A(2) / 65536.0;
+	uint32_t ctype = A(4), nbytes = A(5), nframes = A(6);
+	BOOL aifc = ctype && ctype != 'NONE';
+	uint8_t h[128];
+	size_t n = 0;
+	memcpy(h, "FORM", 4);
+	memcpy(h + 8, aifc ? "AIFC" : "AIFF", 4);
+	n = 12;
+	if (aifc) {
+		memcpy(h + n, "FVER", 4); be32(h + n + 4, 4); be32(h + n + 8, 0xA2805140);
+		n += 12;
+	}
+	const char *cname = ctype == 'ima4' ? "IMA 4:1" : ctype == 'sowt' ? "Intel 16-bit" : "not compressed";
+	size_t pl = strlen(cname), comm = aifc ? 18 + 4 + ((1 + pl + 1) & ~(size_t)1) : 18;
+	memcpy(h + n, "COMM", 4); be32(h + n + 4, (uint32_t)comm);
+	h[n + 8] = chans >> 8; h[n + 9] = (uint8_t)chans;
+	be32(h + n + 10, nframes);
+	h[n + 14] = bits >> 8; h[n + 15] = (uint8_t)bits;
+	aiff_put_extended(h + n + 16, rate);
+	if (aifc) {
+		be32(h + n + 26, ctype);
+		h[n + 30] = (uint8_t)pl;
+		memcpy(h + n + 31, cname, pl);
+		if ((1 + pl) & 1)
+			h[n + 31 + pl] = 0;
+	}
+	n += 8 + comm;
+	memcpy(h + n, "SSND", 4); be32(h + n + 4, 8 + nbytes);
+	be32(h + n + 8, 0); be32(h + n + 12, 0);
+	n += 16;
+	be32(h + 4, (uint32_t)(n - 8 + nbytes + (nbytes & 1)));
+	off_t cur = lseek(fd, 0, SEEK_CUR), size = lseek(fd, 0, SEEK_END);
+	if (pwrite(fd, h, n, 0) != (ssize_t)n) {
+		RET(-61);
+		return;
+	}
+	lseek(fd, size > (off_t)n ? cur : (off_t)n, SEEK_SET);
+	ppc_log("SetupAIFFHeader: %u ch %u bits %.0f Hz '%c%c%c%c' %u bytes %u frames, header %zu", chans, bits, rate, ctype >> 24, ctype >> 16, ctype >> 8, ctype, nbytes, nframes, n);
+	RET(0);
+}
+
 static void sh_FSpOpenDF(PPC *c)
 {
 	char p[1024];
@@ -1730,7 +1884,7 @@ static const ShimDef fileshims[] = {
 	S(FSGetDataForkName), S(FSpOpenDF), S(FSRead), S(FSWrite), S(FSClose), S(FSCloseFork), S(GetEOF), S(SetEOF),
 	S(GetFPos), S(SetFPos), S(FSpCreate), S(FSpDelete), S(FSpRename), S(FSpSetFLock), S(FSpRstFLock), S(PBHCreateSync), S(PBHDeleteSync), S(FSGetCatalogInfo), S(FSpDirCreate), S(FSpGetFInfo), S(FSpSetFInfo),
 	S(FSpExchangeFiles), S(PBGetCatInfoSync), S(PBSetCatInfoSync), S(PBHGetVInfoSync), S(PBXGetVolInfoSync),
-	S(FlushVol), S(FindFolder), S(NewAlias), S(ResolveAlias), S(GetAliasInfo), S(HDelete), S(PBHGetFInfoSync), S(FSOpenFork), S(FSReadFork), S(FSWriteFork),
+	S(FlushVol), S(FindFolder), S(NewAlias), S(ResolveAlias), S(GetAliasInfo), S(HDelete), S(PBHGetFInfoSync), S(FSOpenFork), S(FSReadFork), S(FSWriteFork), S(ParseAIFFHeader), S(SetupAIFFHeader),
 	S(FSSetForkPosition), S(FSGetForkPosition), S(FSGetForkSize), S(FSSetForkSize), S(FSFlushFork), S(FSGetForkCBInfo),
 	S(PBHOpenDFSync), S(PBHOpenDenySync), S(PBHOpenRFDenySync), S(PBHCopyFileSync), S(PBHSetFLockSync), S(PBHRstFLockSync),
 	S(PBDTGetPath), S(PBDTOpenInform), S(PBDTGetCommentSync), S(PBDTSetCommentSync), S(PBVolumeMount), S(PBUnmountVol),

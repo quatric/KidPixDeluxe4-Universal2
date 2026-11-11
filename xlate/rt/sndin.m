@@ -477,14 +477,346 @@ static void sh_OpenDefaultComponent(PPC *c)
 
 // ---- the Sound Converter and AIFF headers: for making movies, which is not here --------------------------
 
-static void sh_SoundConverterOpen(PPC *c) { if (A(2)) ST32(A(2), 0); RET((uint32_t)-50); }
-static void sh_SoundConverterClose(PPC *c) { RET_OK(c); }
-static void sh_SoundConverterGetBufferSizes(PPC *c) { RET((uint32_t)-50); }
-static void sh_SoundConverterBeginConversion(PPC *c) { RET((uint32_t)-50); }
-static void sh_SoundConverterConvertBuffer(PPC *c) { RET((uint32_t)-50); }
-static void sh_SoundConverterEndConversion(PPC *c) { RET((uint32_t)-50); }
-static void sh_ParseAIFFHeader(PPC *c) { RET((uint32_t)-206); }   // badFileFormat
-static void sh_SetupAIFFHeader(PPC *c) { RET((uint32_t)-50); }
+// A PCM-only Sound Converter: sample format (8/16/24/32-bit, either byte order), channel count and sample
+// rate, converted through floats with a linear resampler that keeps its place between buffers.
+typedef struct {
+	int used;
+	uint32_t ifmt, ofmt;
+	int ich, och, ibits, obits;
+	double irate, orate;
+	double nextp;        // the next output frame's position, in input frames from the start
+	int64_t inpos;       // input frames consumed so far
+	float prev[8];       // the last input frame
+	int have_prev;
+	BOOL ima4;           // output is IMA 4:1 ADPCM: 64-frame packets of 34 bytes per channel
+	int16_t *pend;       // converted frames not yet packed into a whole packet
+	uint32_t npend, cap;
+	int pred[8], idx[8]; // the encoders' state, one per channel
+} SConv;
+static SConv sconv[16];
+
+static BOOL sc_fmt_ok(uint32_t f, int bits)
+{
+	if (f == 'raw ')
+		return bits == 8;
+	return (f == 'twos' || f == 'sowt' || f == 'NONE') && (bits == 8 || bits == 16 || bits == 24 || bits == 32);
+}
+
+static float sc_get(const uint8_t *p, uint32_t fmt, int bits)
+{
+	if (fmt == 'raw ')
+		return ((int)p[0] - 128) / 128.0f;
+	BOOL le = fmt == 'sowt';
+	int32_t v = 0;
+	int nb = bits / 8;
+	for (int i = 0; i < nb; i++)
+		v = (int32_t)((uint32_t)v << 8 | p[le ? nb - 1 - i : i]);
+	int sh = 32 - bits;
+	v = (int32_t)((uint32_t)v << sh) >> sh;   // sign-extend
+	return (float)((double)v / (double)(1u << (bits - 1)));
+}
+
+static void sc_put(uint8_t *p, uint32_t fmt, int bits, float f)
+{
+	if (f > 1) f = 1;
+	if (f < -1) f = -1;
+	if (fmt == 'raw ') {
+		int v = (int)lrintf(f * 127.0f) + 128;
+		p[0] = (uint8_t)v;
+		return;
+	}
+	BOOL le = fmt == 'sowt';
+	int nb = bits / 8;
+	double m = (double)(1u << (bits - 1));
+	int64_t v = llrint((double)f * (m - 1));
+	for (int i = 0; i < nb; i++)
+		p[le ? i : nb - 1 - i] = (uint8_t)(v >> (8 * i));
+}
+
+
+static const int ima_step[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+	157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+	2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385,
+	24623, 27086, 29794, 32767};
+static const int ima_adj[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+// one channel's 64 frames (stride in int16s) as a 34-byte QuickTime IMA4 packet
+static void ima4_encode(SConv *s, int ch, const int16_t *pcm, int stride, uint8_t *out)
+{
+	int pred = (s->pred[ch] + 0x40) & ~0x7f;
+	if (pred > 32767) pred = 32640;   // 0x7f80
+	if (pred < -32768) pred = -32768;
+	int idx = s->idx[ch];
+	out[0] = (uint8_t)((pred >> 8) & 0xff);
+	out[1] = (uint8_t)((pred & 0x80) | idx);
+	for (int i = 0; i < 64; i++) {
+		int step = ima_step[idx];
+		int diff = pcm[i * stride] - pred;
+		int code = 0;
+		if (diff < 0) { code = 8; diff = -diff; }
+		int d = step >> 3;
+		if (diff >= step) { code |= 4; diff -= step; d += step; }
+		if (diff >= step >> 1) { code |= 2; diff -= step >> 1; d += step >> 1; }
+		if (diff >= step >> 2) { code |= 1; d += step >> 2; }
+		pred += code & 8 ? -d : d;
+		if (pred > 32767) pred = 32767;
+		if (pred < -32768) pred = -32768;
+		idx += ima_adj[code];
+		if (idx < 0) idx = 0;
+		if (idx > 88) idx = 88;
+		if (i & 1)
+			out[2 + i / 2] |= (uint8_t)(code << 4);
+		else
+			out[2 + i / 2] = (uint8_t)code;
+	}
+	s->pred[ch] = pred;
+	s->idx[ch] = idx;
+}
+
+// packs the whole packets of the pending frames into out; returns the bytes
+static uint32_t ima4_pack(SConv *s, uint8_t *out, BOOL flush)
+{
+	uint32_t bytes = 0;
+	if (flush && s->npend % 64) {
+		uint32_t to = (s->npend + 63) / 64 * 64;
+		if (to > s->cap) {
+			s->pend = realloc(s->pend, (size_t)to * s->och * 2);
+			s->cap = to;
+		}
+		memset(s->pend + (size_t)s->npend * s->och, 0, (size_t)(to - s->npend) * s->och * 2);
+		s->npend = to;
+	}
+	uint32_t pk = s->npend / 64;
+	for (uint32_t p = 0; p < pk; p++)
+		for (int k = 0; k < s->och; k++) {
+			ima4_encode(s, k, s->pend + (size_t)p * 64 * s->och + k, s->och, out + bytes);
+			bytes += 34;
+		}
+	uint32_t rest = s->npend - pk * 64;
+	memmove(s->pend, s->pend + (size_t)pk * 64 * s->och, (size_t)rest * s->och * 2);
+	s->npend = rest;
+	return bytes;
+}
+
+static void sh_SoundConverterOpen(PPC *c)
+{
+	uint32_t in = A(0), out = A(1);
+	if (A(2))
+		ST32(A(2), 0);
+	if (!in) {
+		RET((uint32_t)-50);
+		return;
+	}
+	int slot = -1;
+	for (int i = 0; i < 16; i++)
+		if (!sconv[i].used) { slot = i; break; }
+	if (slot < 0) {
+		RET((uint32_t)-108);
+		return;
+	}
+	SConv *s = &sconv[slot];
+	memset(s, 0, sizeof *s);
+	s->ifmt = LD32(in + 4);
+	s->ich = (int16_t)LD16(in + 8);
+	s->ibits = (int16_t)LD16(in + 10);
+	s->irate = LD32(in + 12) / 65536.0;
+	s->ofmt = out ? LD32(out + 4) : 0;
+	s->och = out ? (int16_t)LD16(out + 8) : 0;
+	s->obits = out ? (int16_t)LD16(out + 10) : 0;
+	s->orate = out ? LD32(out + 12) / 65536.0 : 0;
+	if (!s->ofmt) s->ofmt = s->ifmt;
+	if (!s->och) s->och = s->ich;
+	if (!s->obits) s->obits = s->ibits;
+	if (s->orate <= 0) s->orate = s->irate;
+	if (s->ofmt == 'ima4') {
+		s->ima4 = YES;
+		s->ofmt = 'sowt';   // converted as 16-bit host-order, then packed
+		s->obits = 16;
+	}
+	if (s->ich < 1 || s->ich > 8 || s->och < 1 || s->och > 8 || s->irate <= 0 || !sc_fmt_ok(s->ifmt, s->ibits) || !sc_fmt_ok(s->ofmt, s->obits)) {
+		ppc_log("SoundConverterOpen: unsupported '%c%c%c%c' %d ch %d bits %.0f Hz -> '%c%c%c%c' %d ch %d bits %.0f Hz", s->ifmt >> 24, s->ifmt >> 16, s->ifmt >> 8, s->ifmt,
+			s->ich, s->ibits, s->irate, s->ofmt >> 24, s->ofmt >> 16, s->ofmt >> 8, s->ofmt, s->och, s->obits, s->orate);
+		RET((uint32_t)-50);
+		return;
+	}
+	if (out) {   // leave the output format filled in
+		ST32(out + 4, s->ima4 ? 'ima4' : s->ofmt);
+		ST16(out + 8, s->och);
+		ST16(out + 10, s->ima4 ? 16 : s->obits);
+		ST32(out + 12, (uint32_t)(s->orate * 65536.0));
+	}
+	s->used = 1;
+	ppc_log("SoundConverterOpen: '%c%c%c%c' %d ch %d bits %.0f Hz -> '%c%c%c%c' %d ch %d bits %.0f Hz", s->ifmt >> 24, s->ifmt >> 16, s->ifmt >> 8, s->ifmt,
+		s->ich, s->ibits, s->irate, s->ofmt >> 24, s->ofmt >> 16, s->ofmt >> 8, s->ofmt, s->och, s->obits, s->orate);
+	if (A(2))
+		ST32(A(2), (uint32_t)slot + 1);
+	RET(0);
+}
+
+static SConv *sc_of(uint32_t h)
+{
+	return h >= 1 && h <= 16 && sconv[h - 1].used ? &sconv[h - 1] : NULL;
+}
+
+static void sh_SoundConverterClose(PPC *c)
+{
+	SConv *s = sc_of(A(0));
+	if (s) {
+		free(s->pend);
+		s->used = 0;
+	}
+	RET_OK(c);
+}
+
+// (sc, inputBytesTarget, *inputFrames, *inputBytes, *outputBytes)
+static void sh_SoundConverterGetBufferSizes(PPC *c)
+{
+	SConv *s = sc_of(A(0));
+	if (!s) {
+		RET((uint32_t)-50);
+		return;
+	}
+	uint32_t ibpf = (uint32_t)(s->ibits / 8 * s->ich);
+	uint32_t frames = A(1) / ibpf;
+	if (!frames)
+		frames = 1;
+	uint32_t ofr = (uint32_t)ceil(frames * s->orate / s->irate) + 2;
+	uint32_t obytes = s->ima4 ? ((ofr + 63 + 64) / 64) * 34 * (uint32_t)s->och : ofr * (uint32_t)(s->obits / 8 * s->och);
+	if (A(2)) ST32(A(2), frames);
+	if (A(3)) ST32(A(3), frames * ibpf);
+	if (A(4)) ST32(A(4), obytes);
+	RET(0);
+}
+
+static void sh_SoundConverterBeginConversion(PPC *c)
+{
+	SConv *s = sc_of(A(0));
+	if (!s) {
+		RET((uint32_t)-50);
+		return;
+	}
+	s->nextp = 0;
+	s->inpos = 0;
+	s->have_prev = 0;
+	s->npend = 0;
+	memset(s->pred, 0, sizeof s->pred);
+	memset(s->idx, 0, sizeof s->idx);
+	RET(0);
+}
+
+// the input frame at absolute index i: from the chunk, or the last frame of the one before
+static void sc_frame(SConv *s, const uint8_t *in, int64_t base, uint32_t n, int64_t i, float *f)
+{
+	if (i < base) {
+		for (int k = 0; k < s->ich; k++)
+			f[k] = s->have_prev ? s->prev[k] : 0;
+		return;
+	}
+	if (i >= base + n)
+		i = base + n - 1;
+	int nb = s->ibits / 8;
+	const uint8_t *p = in + (size_t)(i - base) * (size_t)(nb * s->ich);
+	for (int k = 0; k < s->ich; k++)
+		f[k] = sc_get(p + k * nb, s->ifmt, s->ibits);
+}
+
+static void sc_emit(SConv *s, uint8_t *o, const float *f)
+{
+	int nb = s->obits / 8;
+	for (int k = 0; k < s->och; k++) {
+		float v;
+		if (s->och == s->ich)
+			v = f[k];
+		else if (s->ich == 1)
+			v = f[0];
+		else if (s->och == 1) {
+			v = 0;
+			for (int j = 0; j < s->ich; j++)
+				v += f[j];
+			v /= s->ich;
+		} else
+			v = k < s->ich ? f[k] : 0;
+		sc_put(o + k * nb, s->ofmt, s->obits, v);
+	}
+}
+
+// converts n input frames; returns the output frames written
+static uint32_t sc_run(SConv *s, const uint8_t *in, uint32_t n, uint8_t *out)
+{
+	double step = s->irate / s->orate;
+	uint32_t made = 0;
+	int64_t base = s->inpos, end = base + n;   // frames base..end-1 are here
+	size_t obpf = (size_t)(s->obits / 8 * s->och);
+	float a[8], b[8], m[8];
+	for (;;) {
+		int64_t i0 = (int64_t)floor(s->nextp);
+		if (i0 + 1 > end - 1)   // both neighbouring input frames are needed
+			break;
+		sc_frame(s, in, base, n, i0, a);
+		sc_frame(s, in, base, n, i0 + 1, b);
+		double fr = s->nextp - (double)i0;
+		for (int k = 0; k < s->ich; k++)
+			m[k] = (float)(a[k] + (b[k] - a[k]) * fr);
+		sc_emit(s, out + made * obpf, m);
+		made++;
+		s->nextp += step;
+	}
+	if (n) {
+		int nb = s->ibits / 8;
+		const uint8_t *p = in + (size_t)(n - 1) * (size_t)(nb * s->ich);
+		for (int k = 0; k < s->ich; k++)
+			s->prev[k] = sc_get(p + k * nb, s->ifmt, s->ibits);
+		s->have_prev = 1;
+	}
+	s->inpos = end;
+	return made;
+}
+
+// (sc, inputPtr, inputFrames, outputPtr, *outputFrames, *outputBytes)
+static void sh_SoundConverterConvertBuffer(PPC *c)
+{
+	SConv *s = sc_of(A(0));
+	if (!s) {
+		RET((uint32_t)-50);
+		return;
+	}
+	if (s->ima4) {
+		uint32_t room = (uint32_t)ceil(A(2) * s->orate / s->irate) + 4;
+		uint8_t *tmp = malloc((size_t)room * s->och * 2);
+		uint32_t made = sc_run(s, G(A(1)), A(2), tmp);
+		if (s->npend + made > s->cap) {
+			s->cap = s->npend + made + 64;
+			s->pend = realloc(s->pend, (size_t)s->cap * s->och * 2);
+		}
+		memcpy(s->pend + (size_t)s->npend * s->och, tmp, (size_t)made * s->och * 2);
+		free(tmp);
+		s->npend += made;
+		uint32_t bytes = ima4_pack(s, G(A(3)), NO);
+		if (A(4)) ST32(A(4), bytes / 34 / (uint32_t)s->och * 64);
+		if (A(5)) ST32(A(5), bytes);
+		RET(0);
+		return;
+	}
+	uint32_t made = sc_run(s, G(A(1)), A(2), G(A(3)));
+	if (A(4)) ST32(A(4), made);
+	if (A(5)) ST32(A(5), made * (uint32_t)(s->obits / 8 * s->och));
+	RET(0);
+}
+
+// (sc, outputPtr, *outputFrames, *outputBytes)
+static void sh_SoundConverterEndConversion(PPC *c)
+{
+	SConv *s = sc_of(A(0));
+	if (!s) {
+		RET((uint32_t)-50);
+		return;
+	}
+	uint32_t bytes = s->ima4 && s->npend ? ima4_pack(s, G(A(1)), YES) : 0;   // the partial last packet, padded with silence
+	if (A(2)) ST32(A(2), bytes / 34 / (uint32_t)s->och * 64);
+	if (A(3)) ST32(A(3), bytes);
+	RET(0);
+}
+
 
 static const ShimDef sndin_shims[] = {
 	S(SPBOpenDevice), S(SPBCloseDevice), S(SPBGetDeviceInfo), S(SPBSetDeviceInfo), S(SPBRecord), S(SPBStopRecording),
@@ -492,6 +824,6 @@ static const ShimDef sndin_shims[] = {
 	S(NANewNoteChannel), S(NADisposeNoteChannel), S(NAPrerollNoteChannel), S(NAUnrollNoteChannel), S(NAResetNoteChannel),
 	S(NAPlayNote), S(NASetController), S(OpenDefaultComponent),
 	S(SoundConverterOpen), S(SoundConverterClose), S(SoundConverterGetBufferSizes), S(SoundConverterBeginConversion),
-	S(SoundConverterConvertBuffer), S(SoundConverterEndConversion), S(ParseAIFFHeader), S(SetupAIFFHeader),
+	S(SoundConverterConvertBuffer), S(SoundConverterEndConversion),
 };
 REGISTER(sndin_shims)

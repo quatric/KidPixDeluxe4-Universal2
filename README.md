@@ -34,13 +34,12 @@ paint brushes and the wacky brushes (the OpenGL ones through AGL offscreen conte
 bucket, text, stickers and animations (Flash art drawn through GL into movies made in memory, shown with
 their alpha over the page), rubber stamps, backgrounds, the eraser, undo, saving and opening pictures, and
 the slide show (adding a saved picture to a slide and playing it), and exporting a slide show as a
-QuickTime movie (File > Export, written as H.264 with its transitions and stickers; slide sounds are mixed in). Sound plays through Mohawk's own mixer
+QuickTime movie (File > Export, written as H.264 with its transitions and stickers; a slide's attached sound and its transition sounds are mixed in as AAC). Sound plays through Mohawk's own mixer
 on the Sound Manager double-buffer; recording uses an AudioQueue and music the DLS synth.
 
 When the audio output can't start, sounds play silently on a timer so the program still sees them finish.
 
-Not yet there: parts of the program not tried yet (printing, the help demos, every tool option), and slide
-shows with sound have not been exported in a test yet.
+Not yet there: parts of the program not tried yet (printing, the help demos, every tool option).
 
 For scripted runs, `PPC_HIDDEN=1` keeps the window invisible and click-through, without the virtual
 display; `PPC_NAV_FILE` takes a `|`-separated list of answers for successive file dialogs.
