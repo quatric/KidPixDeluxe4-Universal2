@@ -9,7 +9,17 @@ uint32_t cf_make_string(NSString *s);
 void fs_set_type(const char *path, uint32_t type, uint32_t creator);
 void ev_drop_mouseups(void);
 
-enum { kNavCBUserAction = 12, kNavCBTerminate = 3, kNavCBStart = 2 };
+enum { kNavCBEvent = 0, kNavCBCustomize = 1, kNavCBStart = 2, kNavCBTerminate = 3, kNavCBUserAction = 12 };
+enum { kNavCtlAddControlList = 19, kNavCtlGetFirstControlID = 20, kNavCtlGetEditFileName = 23, kNavCtlSetEditFileName = 24 };
+static NSSavePanel *live_panel;   // the save panel on screen
+
+// an item of the custom area a program adds (a DITL): radio buttons, check boxes and text
+typedef struct {
+	int type;                // the DITL type without the disabled bit
+	NSString *title;
+	QRect r;
+	int value;
+} NavItem;
 enum { actNone = 0, actCancel = 1, actOpen = 2, actSaveAs = 3, actSaveChanges = 6, actDontSave = 7, actDiscard = 8 };
 
 typedef struct {
@@ -23,7 +33,11 @@ typedef struct {
 	NSString *dir;
 	int multiple;
 	int ask_action;
+	NavItem items[24];       // the custom area
+	int nitems;
 } NavD;
+
+enum { NAV_FIRST_ID = 1 };   // the custom area's items are numbered after this one
 
 static NavD *D(uint32_t t) { return tok_get(t, 'XLnv'); }
 
@@ -132,13 +146,34 @@ static int run_ask(NavD *d, int discard)
 	return (int)r;   // 0 save/discard, 1 cancel, 2 don't save
 }
 
+@interface KPNavTarget : NSObject {
+@public
+	NavD *d;
+}
+- (void)hit:(NSButton *)b;
+@end
+static NSView *custom_view(NavD *d, KPNavTarget *t);
+
 static void run(NavD *d)
 {
 	win_flush_all();
 	d->paths = nil;
 	d->action = actCancel;
 	// scripted test runs: PPC_NAV_FILE answers open and save dialogs with that path
-	const char *auto_file = getenv("PPC_SCRIPT") ? getenv("PPC_NAV_FILE") : NULL;
+	// ('|' separates the answers of successive dialogs; the last one answers the rest)
+	const char *auto_files = getenv("PPC_SCRIPT") ? getenv("PPC_NAV_FILE") : NULL;
+	static int nav_asked;
+	char auto_buf[1024];
+	const char *auto_file = NULL;
+	if (auto_files && d->kind != 2) {
+		const char *q = auto_files;
+		for (int i = 0; i < nav_asked && strchr(q, '|'); i++)
+			q = strchr(q, '|') + 1;
+		size_t n = strchr(q, '|') ? (size_t)(strchr(q, '|') - q) : strlen(q);
+		snprintf(auto_buf, sizeof auto_buf, "%.*s", (int)n, q);
+		auto_file = auto_buf;
+		nav_asked++;
+	}
 	if (auto_file && d->kind != 2) {
 		NSString *p = @(auto_file);
 		d->paths = @[p];
@@ -172,15 +207,23 @@ static void run(NavD *d)
 		}
 	} else if (d->kind == 1) {
 		NSSavePanel *p = [NSSavePanel savePanel];
+		KPNavTarget *t = [KPNavTarget new];
+		t->d = d;
+		NSView *acc = custom_view(d, t);
+		if (acc)
+			p.accessoryView = acc;
 		if (d->title)
 			p.title = d->title;
 		if (d->message)
 			p.message = d->message;
 		if (d->name)
 			p.nameFieldStringValue = d->name;
+		live_panel = p;
 		p.extensionHidden = NO;
 		p.allowsOtherFileTypes = YES;
-		if ([p runModal] == NSModalResponseOK) {
+		NSModalResponse r = [p runModal];
+		live_panel = nil;
+		if (r == NSModalResponseOK) {
 			d->paths = @[p.URL.path];
 			d->dir = p.URL.path.stringByDeletingLastPathComponent;
 			d->name = p.URL.lastPathComponent;
@@ -193,15 +236,112 @@ static void run(NavD *d)
 	ev_drop_mouseups();
 }
 
-static void callback(NavD *d, uint32_t msg)
+// NavCBRec: version, context(+2), window(+6), customRect(+10), previewRect(+18), eventData(+26: the event or a
+// parameter), itemHit(+30), userAction(+32)
+static void callback_item(NavD *d, uint32_t msg, uint32_t event, int item)
 {
 	if (!d->event_proc)
 		return;
 	uint32_t rec = gcalloc(256);
 	ST32(rec + 2, d->tok);
+	ST32(rec + 6, d->tok);   // a window (none of the Dialog Manager's) so the program goes on to its custom area
+	ST32(rec + 26, event);
+	ST16(rec + 30, (uint32_t)(int16_t)item);
 	ST32(rec + 32, (uint32_t)d->action);
 	ppc_cb3(d->event_proc, msg, rec, d->client);
 	gfree(rec);
+}
+static void callback(NavD *d, uint32_t msg) { callback_item(d, msg, 0, -1); }
+
+// a click on custom item i (from 1): a mouse-down event with that item hit (items are numbered after the first ID)
+static void nav_item_hit(NavD *d, int i)
+{
+	uint32_t ev = gcalloc(16);
+	ST16(ev, 1);
+	ST32(ev + 2, 0);
+	callback_item(d, kNavCBEvent, ev, NAV_FIRST_ID + i);
+	gfree(ev);
+}
+
+// NavCustomControl(context, selector, parms)
+static void sh_NavCustomControl(PPC *c)
+{
+	NavD *d = D(A(0));
+	if (!d)
+		return RET(-50);
+	if (A(1) == kNavCtlGetFirstControlID && A(2)) {
+		ST16(A(2), NAV_FIRST_ID);
+	} else if (A(1) == kNavCtlGetEditFileName && A(2)) {
+		NSString *n = live_panel ? live_panel.nameFieldStringValue : d->name;
+		ST32(A(2), cf_make_string(n ?: @""));
+	} else if (A(1) == kNavCtlSetEditFileName && A(2)) {
+		NSString *n = cf_string(A(2));
+		if (n) {
+			d->name = n;
+			live_panel.nameFieldStringValue = n;
+		}
+	} else if (A(1) == kNavCtlAddControlList && is_handle(A(2)) && HP(A(2))) {
+		// DITL: count - 1, then items: placeholder(4) rect(8) type(1) length(1) data (even length)
+		uint32_t p = HP(A(2)), end = p + HSize(A(2));
+		int n = (int16_t)LD16(p) + 1;
+		p += 2;
+		for (int i = 0; i < n && p + 14 <= end && d->nitems < 24; i++) {
+			NavItem *it = &d->items[d->nitems++];
+			it->r = RECT(p + 4);
+			it->type = LD8(p + 12) & 0x7f;
+			int len = LD8(p + 13);
+			it->title = it->type == 4 || it->type == 5 || it->type == 6 || it->type == 8
+				? [[NSString alloc] initWithBytes:G(p + 14) length:(NSUInteger)len encoding:NSMacOSRomanStringEncoding] : @"";
+			p += 14 + (uint32_t)((len + 1) & ~1);
+		}
+		ppc_log("nav: custom area of %d items", d->nitems);
+	}
+	RET_OK(c);
+}
+
+@implementation KPNavTarget
+- (void)hit:(NSButton *)b
+{
+	if (d->items[b.tag - 1].type == 6)
+		for (NSView *v in b.superview.subviews)
+			if ([v isKindOfClass:NSButton.class] && v != b && d->items[v.tag - 1].type == 6)
+				((NSButton *)v).state = NSControlStateValueOff;
+	nav_item_hit(d, (int)b.tag);
+}
+@end
+
+// the custom area as a save panel's accessory view
+static NSView *custom_view(NavD *d, KPNavTarget *t)
+{
+	if (!d->nitems)
+		return nil;
+	int w = 0, h = 0, first_radio = 1;
+	for (int i = 0; i < d->nitems; i++) {
+		w = MAX(w, d->items[i].r.right);
+		h = MAX(h, d->items[i].r.bottom);
+	}
+	NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, MAX(w, 200) + 20, h + 20)];
+	for (int i = 0; i < d->nitems; i++) {
+		NavItem *it = &d->items[i];
+		NSRect f = NSMakeRect(it->r.left + 10, h + 10 - it->r.bottom, MAX(it->r.right - it->r.left, 120), it->r.bottom - it->r.top + 4);
+		NSControl *c = nil;
+		if (it->type == 6 || it->type == 5) {
+			NSButton *b = it->type == 6 ? [NSButton radioButtonWithTitle:it->title target:t action:@selector(hit:)]
+				: [NSButton checkboxWithTitle:it->title target:t action:@selector(hit:)];
+			if (it->type == 6 && first_radio) {
+				b.state = NSControlStateValueOn;
+				first_radio = 0;
+			}
+			c = b;
+		} else if (it->type == 8)
+			c = [NSTextField labelWithString:it->title];
+		if (!c)
+			continue;
+		c.frame = f;
+		c.tag = i + 1;
+		[v addSubview:c];
+	}
+	return v;
 }
 
 static void sh_NavDialogRun(PPC *c)
@@ -209,7 +349,13 @@ static void sh_NavDialogRun(PPC *c)
 	NavD *d = D(A(0));
 	if (!d)
 		return RET(-50);
+	callback(d, kNavCBCustomize);
 	callback(d, kNavCBStart);
+	// scripted runs: PPC_NAV_ITEM clicks that custom item (from 1) of the dialogs that have them
+	if (getenv("PPC_SCRIPT") && getenv("PPC_NAV_ITEM") && d->nitems && d->kind == 1) {
+		ppc_log("nav: custom item %d clicked", atoi(getenv("PPC_NAV_ITEM")));
+		nav_item_hit(d, atoi(getenv("PPC_NAV_ITEM")));
+	}
 	run(d);
 	callback(d, kNavCBUserAction);
 	callback(d, kNavCBTerminate);
@@ -332,7 +478,7 @@ static void sh_NavAskDiscardChanges(PPC *c)
 
 static const ShimDef navshims[] = {
 	S(NavLoad), S(NavUnload), S(NavGetDefaultDialogCreationOptions), S(NavGetDefaultDialogOptions),
-	S(NavCreateGetFileDialog), S(NavCreatePutFileDialog), S(NavCreateAskSaveChangesDialog), S(NavDialogRun),
+	S(NavCreateGetFileDialog), S(NavCreatePutFileDialog), S(NavCreateAskSaveChangesDialog), S(NavDialogRun), S(NavCustomControl),
 	S(NavDialogGetUserAction), S(NavDialogGetReply), S(NavDisposeReply), S(NavDialogDispose), S(NavCompleteSave),
 	S(NavGetFile), S(NavPutFile), S(NavAskSaveChanges), S(NavAskDiscardChanges),
 };

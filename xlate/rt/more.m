@@ -626,8 +626,6 @@ static void sh_DebugStr(PPC *c)
 // Fix2Long(Fixed): rounded
 static void sh_Fix2Long(PPC *c) { RET((uint32_t)(((int32_t)A(0) + 0x8000) >> 16)); }
 static void sh_NMRemove(PPC *c) { RET_OK(c); }
-// NavCustomControl(context, selector, parms): the dialog does what it does
-static void sh_NavCustomControl(PPC *c) { RET_OK(c); }
 // NewWindow(storage, bounds, title, visible, procID, behind, goAwayFlag, refCon): as a color window
 static void sh_NewWindow(PPC *c) { RET(SHIM_CALL("NewCWindow", A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7))); }
 // QuitApplicationEventLoop: the game's own event loop ends on its own
@@ -650,7 +648,7 @@ static void sh_PMPrinterGetPrinterResolution(PPC *c)
 
 static const ShimDef more_shims[] = {
 	S(BeginAppModalStateForWindow), S(EndAppModalStateForWindow), S(ConstrainWindowToScreen), S(DebugStr), S(Fix2Long),
-	S(NMRemove), S(NavCustomControl), S(NewWindow), S(QuitApplicationEventLoop), S(RegisterComponentResource), S(OpenComponent),
+	S(NMRemove), S(NewWindow), S(QuitApplicationEventLoop), S(RegisterComponentResource), S(OpenComponent),
 	S(SetQDGlobalsArrow), S(PMSessionGetCurrentPrinter), S(PMPrinterGetPrinterResolution),
 	S(PBFlushVolSync), S(SetPt), S(FMGetFontFamilyName), S(ActivateWindow), S(ActiveNonFloatingWindow), S(SetEventMask),
 	S(IsMenuBarVisible), S(ShowMenuBar), S(HideMenuBar), S(FSSetCatalogInfo), S(HasDepth), S(SetDepth), S(PBHGetDirAccessSync), S(PBHSetDirAccessSync), S(SetGDevice), S(GetSoundOutputInfo),
