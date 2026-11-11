@@ -265,6 +265,41 @@ static void render(float *L, float *R, int n)
 	}
 }
 
+// the output device's last request for sound; when it stops asking (no device, or one that will not run), a
+// timer renders the mix at the output rate into nothing, so the program's sounds still play out and end
+static _Atomic double last_render;
+static dispatch_source_t silent_clock;
+
+static void silent_clock_start(void)
+{
+	silent_clock = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+	dispatch_source_set_timer(silent_clock, dispatch_time(DISPATCH_TIME_NOW, 0), 20 * NSEC_PER_MSEC, 2 * NSEC_PER_MSEC);
+	dispatch_source_set_event_handler(silent_clock, ^{
+		static double last;
+		static int said;
+		double now = CACurrentMediaTime();
+		if (now - last_render < 0.2) {
+			last = 0;
+			return;
+		}
+		if (!said) {
+			ppc_log("Sound Manager: the audio output is not running; sounds play silently");
+			said = 1;
+		}
+		if (last) {
+			static float l[8192], r[8192];
+			int n = (int)((now - last) * out_rate);
+			while (n > 0) {
+				int k = n > 8192 ? 8192 : n;
+				render(l, r, k);
+				n -= k;
+			}
+		}
+		last = now;
+	});
+	dispatch_resume(silent_clock);
+}
+
 static void engine_start(void)
 {
 	if (engine)
@@ -281,6 +316,7 @@ static void engine_start(void)
 	AVAudioSourceNode *src = [[AVAudioSourceNode alloc] initWithFormat:fmt
 		renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *ts, AVAudioFrameCount n, AudioBufferList *abl) {
 			(void)ts;
+			last_render = CACurrentMediaTime();
 			float *l = abl->mBuffers[0].mData, *r = abl->mNumberBuffers > 1 ? abl->mBuffers[1].mData : NULL;
 			if (r)
 				render(l, r, (int)n);
@@ -312,6 +348,8 @@ static void engine_start(void)
 	if (![engine startAndReturnError:&err])
 		ppc_log("Sound Manager: no audio output (%s)", err.description.UTF8String);
 	[fmt release];
+	last_render = CACurrentMediaTime();
+	silent_clock_start();
 }
 
 // ---- the guest's side --------------------------------------------------------------------------------

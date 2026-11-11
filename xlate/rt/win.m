@@ -22,7 +22,10 @@ uint32_t res_get(uint32_t type, int16_t id, int one);
 int qd_guest_screen_is_virtual(void);
 @implementation XLWindow
 // the virtual display is not an NSScreen: keep AppKit from pulling windows onto the user's own screen
-- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)screen { return qd_guest_screen_is_virtual() ? r : [super constrainFrameRect:r toScreen:screen]; }
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)screen
+{
+	return qd_guest_screen_is_virtual() || getenv("PPC_HIDDEN") ? r : [super constrainFrameRect:r toScreen:screen];
+}
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
@@ -30,7 +33,10 @@ int qd_guest_screen_is_virtual(void);
 @interface XLPanel : NSPanel
 @end
 @implementation XLPanel
-- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)screen { return qd_guest_screen_is_virtual() ? r : [super constrainFrameRect:r toScreen:screen]; }
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)screen
+{
+	return qd_guest_screen_is_virtual() || getenv("PPC_HIDDEN") ? r : [super constrainFrameRect:r toScreen:screen];
+}
 - (BOOL)canBecomeKeyWindow { return YES; }
 @end
 
@@ -687,6 +693,11 @@ static Win *win_create(int wclass, uint32_t attrs, QRect bounds, const uint8_t *
 		ppc_log("win_create: asked for cocoa content %.0f,%.0f %.0fx%.0f, got window frame %.0f,%.0f %.0fx%.0f", cr.origin.x, cr.origin.y, cr.size.width, cr.size.height,
 			nw.frame.origin.x, nw.frame.origin.y, nw.frame.size.width, nw.frame.size.height);
 	nw.releasedWhenClosed = NO;
+	if (getenv("PPC_HIDDEN")) {   // a test run on the user's screen: nothing to see or click
+		nw.alphaValue = 0;
+		nw.ignoresMouseEvents = YES;
+		nw.hasShadow = NO;
+	}
 	if (!delegate)
 		delegate = [XLWinDelegate new];
 	nw.delegate = delegate;

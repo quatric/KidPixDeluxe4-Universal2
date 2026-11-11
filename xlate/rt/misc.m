@@ -531,7 +531,12 @@ static void sh_GetProcessInformation(PPC *c)
 	RET(0);
 }
 int qd_guest_screen_is_virtual(void);
-static void sh_SetFrontProcess(PPC *c) { if (!qd_guest_screen_is_virtual()) [NSApp activateIgnoringOtherApps:YES]; RET(0); }
+static void sh_SetFrontProcess(PPC *c)
+{
+	if (!qd_guest_screen_is_virtual() && !getenv("PPC_HIDDEN"))
+		[NSApp activateIgnoringOtherApps:YES];
+	RET(0);
+}
 
 static void open_path_with(NSString *app, NSArray *docs)
 {

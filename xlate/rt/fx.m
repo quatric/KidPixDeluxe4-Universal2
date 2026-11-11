@@ -538,6 +538,91 @@ static double smpte(int id, double u, double v, int reps_h, int reps_v)
 	return u;
 }
 
+// an effect description's parameters
+typedef struct {
+	uint32_t what;
+	int wp, soft, hr, vr, from, angl;
+} FxP;
+static FxP fx_params(const uint8_t *d, uint32_t n)
+{
+	return (FxP){(uint32_t)fx_int(d, n, 'what', 'dslv'), fx_int(d, n, 'wpID', 1), fx_int(d, n, 'soft', 0), fx_int(d, n, 'hori', 1),
+		fx_int(d, n, 'vert', 1), fx_int(d, n, 'from', 1), fx_int(d, n, 'angl', 0)};
+}
+
+// a pixel of an effect between A and B at t (0 to 1), at (lx, ly) of a w x h frame
+static uint32_t fx_px(const FxP *P, const Raster *pA, const Raster *pB, int lx, int ly, int w, int h, double t)
+{
+	Raster A = *pA, B = *pB;
+	uint32_t what = P->what;
+	int wp = P->wp, hr = P->hr, vr = P->vr;
+	double edge = P->soft ? 0.04 : 0;
+	double u = (lx + 0.5) / w, v = (ly + 0.5) / h;
+	int ax = lx * A.w / w, ay = ly * A.h / h, bx = lx * B.w / w, by = ly * B.h / h;
+	uint32_t px;
+	switch (what) {
+	case 'smpt': case 'smp2': case 'smp3': case 'smp4': {
+		double o = smpte(wp, u, v, hr, vr);
+		double k = edge ? (t * (1 + edge) - o) / edge : (o < t ? 1 : 0);
+		px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), k);
+		break;
+	}
+	case 'push': {   // B pushes A out to the right ('from' 1: the left)
+		int from = P->from;
+		int off = (int)lround(t * w), offy = (int)lround(t * h);
+		if (from == 1 || from == 0)
+			px = lx < off ? rpx(&B, (lx - off + w) * B.w / w, by) : rpx(&A, (lx - off) * A.w / w, ay);
+		else if (from == 2)
+			px = lx >= w - off ? rpx(&B, (lx - (w - off)) * B.w / w, by) : rpx(&A, (lx + off) * A.w / w, ay);
+		else if (from == 3)
+			px = ly < offy ? rpx(&B, bx, (ly - offy + h) * B.h / h) : rpx(&A, ax, (ly - offy) * A.h / h);
+		else
+			px = ly >= h - offy ? rpx(&B, bx, (ly - (h - offy)) * B.h / h) : rpx(&A, ax, (ly + offy) * A.h / h);
+		break;
+	}
+	case 'slid': {   // B slides in over A; the angle is the direction it moves (0 down, 90 left, 180 up, 270 right)
+		int a = (int)(P->angl >> 16) % 360;
+		int off = (int)lround((1 - t) * (a == 90 || a == 270 ? w : h));
+		int sx = lx, sy = ly;
+		if (a == 0) sy = ly + off;
+		else if (a == 90) sx = lx - off;
+		else if (a == 180) sy = ly - off;
+		else sx = lx + off;
+		px = sx >= 0 && sx < w && sy >= 0 && sy < h ? rpx(&B, sx * B.w / w, sy * B.h / h) : rpx(&A, ax, ay);
+		break;
+	}
+	case 'xplo': case 'zoom': {   // B grows out of the middle
+		double sc = t < 0.001 ? 0.001 : t;
+		double fx = (u - 0.5) / sc + 0.5, fy = (v - 0.5) / sc + 0.5;
+		px = fx >= 0 && fx < 1 && fy >= 0 && fy < 1 ? rpx(&B, (int)(fx * B.w), (int)(fy * B.h)) : rpx(&A, ax, ay);
+		break;
+	}
+	case 'mplo': {   // A shrinks into the middle
+		double sc = 1 - t;
+		double fx = sc > 0.001 ? (u - 0.5) / sc + 0.5 : -1, fy = sc > 0.001 ? (v - 0.5) / sc + 0.5 : -1;
+		px = fx >= 0 && fx < 1 && fy >= 0 && fy < 1 ? rpx(&A, (int)(fx * A.w), (int)(fy * A.h)) : rpx(&B, bx, by);
+		break;
+	}
+	case 'matt':     // a matte wipe: upwards
+		px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), (1 - v) < t ? 1 : 0);
+		break;
+	default:         // 'dslv' and the rest: a cross-dissolve
+		px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), t);
+		break;
+	}
+	return px;
+}
+
+// an effect between two frames (PIXV pixels) at t, into out (w x h): the movies made in memory use it
+void fx_compose(const uint8_t *d, uint32_t n, double t, const uint32_t *a, int aw, int ah, const uint32_t *b, int bw, int bh, uint32_t *out,
+	int w, int h)
+{
+	Raster A = {a, aw, ah, aw}, B = {b, bw, bh, bw};
+	FxP P = fx_params(d, n);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			out[(size_t)y * w + x] = fx_px(&P, &A, &B, x, y, w, h, t);
+}
+
 static void render(Seq *s, const uint8_t *d, uint32_t n, double t)
 {
 	Port *p = PORT(s->port);
@@ -560,9 +645,9 @@ static void render(Seq *s, const uint8_t *d, uint32_t n, double t)
 		oa = NULL;
 	if (!sb)
 		ob = NULL;
-	uint32_t what = fx_int(d, n, 'what', 'dslv');
-	int wp = fx_int(d, n, 'wpID', 1), soft = fx_int(d, n, 'soft', 0);
-	int hr = fx_int(d, n, 'hori', 1), vr = fx_int(d, n, 'vert', 1);
+	FxP P = fx_params(d, n);
+	uint32_t what = P.what;
+	int wp = P.wp;
 	QRect r = s->dst;
 	int w = r.right - r.left, h = r.bottom - r.top;
 	if (w <= 0 || h <= 0)
@@ -570,7 +655,6 @@ static void render(Seq *s, const uint8_t *d, uint32_t n, double t)
 	if (getenv("PPC_DBG_FX"))
 		ppc_log("effect '%c%c%c%c' %d at %.2f: A %dx%d B %dx%d -> %dx%d", what >> 24, what >> 16, what >> 8, what, wp, t, A.w, A.h, B.w, B.h, w, h);
 	port_shadow_sync(p, 0);
-	double edge = soft ? 0.04 : 0;
 	for (int y = r.top; y < r.bottom; y++) {
 		if (y < p->bounds.top || y >= p->bounds.bottom)
 			continue;
@@ -579,59 +663,7 @@ static void render(Seq *s, const uint8_t *d, uint32_t n, double t)
 			if (x < p->bounds.left || x >= p->bounds.right)
 				continue;
 			int lx = x - r.left, ly = y - r.top;
-			double u = (lx + 0.5) / w, v = (ly + 0.5) / h;
-			int ax = lx * A.w / w, ay = ly * A.h / h, bx = lx * B.w / w, by = ly * B.h / h;
-			uint32_t px;
-			switch (what) {
-			case 'smpt': case 'smp2': case 'smp3': case 'smp4': {
-				double o = smpte(wp, u, v, hr, vr);
-				double k = edge ? (t * (1 + edge) - o) / edge : (o < t ? 1 : 0);
-				px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), k);
-				break;
-			}
-			case 'push': {   // B pushes A out to the right ('from' 1: the left)
-				int from = fx_int(d, n, 'from', 1);
-				int off = (int)lround(t * w), offy = (int)lround(t * h);
-				if (from == 1 || from == 0)
-					px = lx < off ? rpx(&B, (lx - off + w) * B.w / w, by) : rpx(&A, (lx - off) * A.w / w, ay);
-				else if (from == 2)
-					px = lx >= w - off ? rpx(&B, (lx - (w - off)) * B.w / w, by) : rpx(&A, (lx + off) * A.w / w, ay);
-				else if (from == 3)
-					px = ly < offy ? rpx(&B, bx, (ly - offy + h) * B.h / h) : rpx(&A, ax, (ly - offy) * A.h / h);
-				else
-					px = ly >= h - offy ? rpx(&B, bx, (ly - (h - offy)) * B.h / h) : rpx(&A, ax, (ly + offy) * A.h / h);
-				break;
-			}
-			case 'slid': {   // B slides in over A; the angle is the direction it moves (0 down, 90 left, 180 up, 270 right)
-				int a = (int)(fx_int(d, n, 'angl', 0) >> 16) % 360;
-				int off = (int)lround((1 - t) * (a == 90 || a == 270 ? w : h));
-				int sx = lx, sy = ly;
-				if (a == 0) sy = ly + off;
-				else if (a == 90) sx = lx - off;
-				else if (a == 180) sy = ly - off;
-				else sx = lx + off;
-				px = sx >= 0 && sx < w && sy >= 0 && sy < h ? rpx(&B, sx * B.w / w, sy * B.h / h) : rpx(&A, ax, ay);
-				break;
-			}
-			case 'xplo': case 'zoom': {   // B grows out of the middle
-				double sc = t < 0.001 ? 0.001 : t;
-				double fx = (u - 0.5) / sc + 0.5, fy = (v - 0.5) / sc + 0.5;
-				px = fx >= 0 && fx < 1 && fy >= 0 && fy < 1 ? rpx(&B, (int)(fx * B.w), (int)(fy * B.h)) : rpx(&A, ax, ay);
-				break;
-			}
-			case 'mplo': {   // A shrinks into the middle
-				double sc = 1 - t;
-				double fx = sc > 0.001 ? (u - 0.5) / sc + 0.5 : -1, fy = sc > 0.001 ? (v - 0.5) / sc + 0.5 : -1;
-				px = fx >= 0 && fx < 1 && fy >= 0 && fy < 1 ? rpx(&A, (int)(fx * A.w), (int)(fy * A.h)) : rpx(&B, bx, by);
-				break;
-			}
-			case 'matt':     // a matte wipe: upwards
-				px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), (1 - v) < t ? 1 : 0);
-				break;
-			default:         // 'dslv' and the rest: a cross-dissolve
-				px = mix(rpx(&A, ax, ay), rpx(&B, bx, by), t);
-				break;
-			}
+			uint32_t px = fx_px(&P, &A, &B, lx, ly, w, h, t);
 			row[x] = px;
 		}
 	}

@@ -7,7 +7,9 @@ mkdir -p "$PPC_HOME/Library/Preferences" "$PPC_HOME/Documents" "$PPC_HOME/tmp"
 APP="Kid Pix Deluxe 4"
 N=0; while pgrep -x "$APP" >/dev/null && [ $N -lt 20 ]; do sleep 1; N=$((N + 1)); done
 [ build/winbig -nt tools/winbig.swift ] || swiftc -O -o build/winbig tools/winbig.swift
-PPC_VDISPLAY=${PPC_VDISPLAY-1} PPC_STAY_ACTIVE=${PPC_STAY_ACTIVE:-1} PPC_VERBOSE=${PPC_VERBOSE:-1} "build/$APP.app/Contents/MacOS/$APP" "$@" > build/run.log 2>&1 &
+# PPC_HIDDEN=1: invisible windows on the user's screen instead of a display of its own
+[ -n "$PPC_HIDDEN" ] || { PPC_VDISPLAY=${PPC_VDISPLAY-1}; export PPC_VDISPLAY; }
+PPC_STAY_ACTIVE=${PPC_STAY_ACTIVE:-1} PPC_VERBOSE=${PPC_VERBOSE:-1} "build/$APP.app/Contents/MacOS/$APP" "$@" > build/run.log 2>&1 &
 P=$!
 sleep ${SECS:-12}
 W=$(build/winbig $P)

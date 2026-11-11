@@ -92,7 +92,9 @@ int main(int argc, char **argv)
 	(void)argv;
 	@autoreleasepool {
 		[NSApplication sharedApplication];
-		[NSApp setActivationPolicy:getenv("PPC_VDISPLAY") ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+		// test runs: on a display of their own (PPC_VDISPLAY), or in invisible windows on the user's (PPC_HIDDEN)
+		[NSApp setActivationPolicy:getenv("PPC_VDISPLAY") || getenv("PPC_HIDDEN") ? NSApplicationActivationPolicyAccessory
+			: NSApplicationActivationPolicyRegular];
 		if (getenv("PPC_VDISPLAY"))
 			virtual_display();
 		[NSApp finishLaunching];
@@ -100,7 +102,7 @@ int main(int argc, char **argv)
 			extern int qd_fixed_w, qd_fixed_h, qd_fullscreen;
 			NSString *sz = getenv("PPC_SCREEN") ? @(getenv("PPC_SCREEN")) : NSBundle.mainBundle.infoDictionary[@"PPCScreenSize"];
 			if (sz && sscanf(sz.UTF8String, "%dx%d", &qd_fixed_w, &qd_fixed_h) == 2 && qd_fixed_w > 0 && qd_fixed_h > 0)
-				qd_fullscreen = !getenv("PPC_WINDOWED");
+				qd_fullscreen = !getenv("PPC_WINDOWED") && !getenv("PPC_HIDDEN");
 			else
 				qd_fixed_w = qd_fixed_h = 0;
 		}

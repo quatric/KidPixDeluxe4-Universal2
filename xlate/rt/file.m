@@ -565,6 +565,13 @@ static void sh_PBCloseSync(PPC *c)
 	forks[(ref - 1000) / 2].fd = 0;
 	pb_result(c, pb, 0);
 }
+// the path of an open fork (a File Manager reference number), NULL if none
+const char *fref_path(int16_t ref)
+{
+	int i = (ref - 1000) / 2;
+	return ref >= 1000 && i > 0 && i < 64 && forks[i].fd ? forks[i].path : NULL;
+}
+
 // PBGetFCBInfoSync: an open fork's information (FCBPBRec: ioNamePtr 18, ioVRefNum 22, ioRefNum 24,
 // ioFCBIndx 28, ioFCBFlNm 32, ioFCBFlags 36, ioFCBStBlk 38, ioFCBEOF 40, ioFCBPLen 44, ioFCBCrPs 48,
 // ioFCBVRefNum 52, ioFCBClpSiz 54, ioFCBParID 58)
