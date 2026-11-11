@@ -1803,6 +1803,21 @@ static void sh_CopyBits(PPC *c)
 			A(1), dp ? dp->tok : 0, dp ? dp->bounds.top : 0, dp ? dp->bounds.left : 0, dp ? dp->bounds.bottom : 0, dp ? dp->bounds.right : 0,
 			sr.top, sr.left, sr.bottom, sr.right, dr.top, dr.left, dr.bottom, dr.right, (int16_t)A(4),
 			m ? m->bbox.top : 0, m ? m->bbox.left : 0, m ? m->bbox.bottom : 0, m ? m->bbox.right : 0);
+		if (sp) {
+			int ns = 0, np = 0;
+			for (int y = sr.top; y < sr.bottom; y++)
+				for (int x = sr.left; x < sr.right; x++) {
+					if (y < sp->bounds.top || y >= sp->bounds.bottom || x < sp->bounds.left || x >= sp->bounds.right)
+						continue;
+					if (sp->shadow && sp->sdepth == 16 &&
+					    (LD16(sp->shadow + (uint32_t)((y - sp->bounds.top) * sp->srow + 2 * (x - sp->bounds.left))) & 0x7fff) != 0x7fff)
+						ns++;
+					if ((*PIXP(sp, x, y) | 0xff) != 0xffffffffu)
+						np++;
+				}
+			ppc_log("  src shadow %08x/%d exposed %d state %d: not white: shadow %d pix %d", sp->shadow, sp->sdepth, sp->exposed,
+				sp->shadow_state, ns, np);
+		}
 	}
 	uint32_t dst = A(1);
 	QRect dr = RECT(A(3));

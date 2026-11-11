@@ -47,6 +47,8 @@ static int dbg = -1;
 	double drawn;                // the time of the frame in the GWorld (-1 none)
 	int need_draw;
 	double t0;                   // a movie in memory while playing: the host time it started at m->t
+	uint32_t uncover, cover, cover_ref;   // SetMovieCoverProcs
+	int in_uncover;
 }
 @end
 @implementation KPMovie
@@ -347,6 +349,7 @@ static uint8_t *frame_at(KPMovie *m, double s, int *w, int *h)
 }
 
 static void mem_draw(KPMovie *m, Port *p, double s);
+static void mov_uncover(KPMovie *m);
 
 static void mov_draw(KPMovie *m, int force)
 {
@@ -356,6 +359,10 @@ static void mov_draw(KPMovie *m, int force)
 	if (!m->asset) {
 		double s = mov_now(m);
 		if (!force && !m->need_draw && m->drawn == s)
+			return;
+		mov_uncover(m);
+		p = PORT(m->gworld);
+		if (!p)
 			return;
 		mem_draw(m, p, s);
 		m->drawn = s;
@@ -464,7 +471,38 @@ static void sh_SetMovieActive(PPC *c)
 	}
 }
 static void sh_SetMovieClipRgn(PPC *c) { (void)c; }
-static void sh_SetMovieCoverProcs(PPC *c) { RET_OK(c); }
+// SetMovieCoverProcs(movie, MovieRgnCoverUPP uncoverProc, MovieRgnCoverUPP coverProc, long refcon)
+static void sh_SetMovieCoverProcs(PPC *c)
+{
+	MLOG("SetMovieCoverProcs %08x uncover %08x cover %08x ref %08x", A(0), A(1), A(2), A(3));
+	KPMovie *m = MOV(A(0));
+	if (m) {
+		m->uncover = A(1);
+		m->cover = A(2);
+		m->cover_ref = A(3);
+		m->need_draw = 1;
+	}
+	RET_OK(c);
+}
+
+// before the tracks draw: the game's uncover proc puts back what is under the movie's box (a sticker's page)
+static void mov_uncover(KPMovie *m)
+{
+	if (!m->uncover || m->in_uncover)
+		return;
+	m->in_uncover = 1;
+	uint32_t gw = SHIM_CALL("NewPtr", 8), rgn = SHIM_CALL("NewRgn");
+	SHIM_CALL("GetGWorld", gw, gw + 4);
+	SHIM_CALL("SetGWorld", m->gworld, 0);   // the proc draws into the current port: the movie's GWorld
+	SHIM_CALL("SetRectRgn", rgn, (uint32_t)(int32_t)m->box.left, (uint32_t)(int32_t)m->box.top, (uint32_t)(int32_t)m->box.right,
+		(uint32_t)(int32_t)m->box.bottom);
+	MLOG("uncover %08x box %d,%d,%d,%d", m->tok, m->box.top, m->box.left, m->box.bottom, m->box.right);
+	ppc_cb3(m->uncover, m->tok, rgn, m->cover_ref);
+	SHIM_CALL("SetGWorld", LD32(gw), LD32(gw + 4));
+	SHIM_CALL("DisposeRgn", rgn);
+	SHIM_CALL("DisposePtr", gw);
+	m->in_uncover = 0;
+}
 
 // GetMoviePict(movie, time): the frame at that time as a picture of the movie box
 static void sh_GetMoviePict(PPC *c)
@@ -1153,8 +1191,16 @@ static uint32_t compress(uint32_t pmh, QRect r, uint32_t q, uint32_t ctype, uint
 	if (!px)
 		return (uint32_t)-50;
 	NSData *d;
-	if (getenv("PPC_DBG_ICM"))
-		ppc_log("compress asked for '%c%c%c%c'", ctype >> 24, ctype >> 16, ctype >> 8, ctype);
+	if (getenv("PPC_DBG_ICM")) {
+		int a0 = 0, a255 = 0;
+		for (size_t i = 0; i < (size_t)w * h; i++) {
+			uint32_t a = ((uint32_t *)px)[i] >> 24;
+			a0 += a == 0;
+			a255 += a == 255;
+		}
+		ppc_log("compress asked for '%c%c%c%c' %dx%d: alpha 0 %d, 255 %d, other %d; corner %08x", ctype >> 24, ctype >> 16, ctype >> 8,
+			ctype, w, h, a0, a255, w * h - a0 - a255, ((uint32_t *)px)[0]);
+	}
 	if (ctype != 'jpeg' && ctype != 'mjpa' && ctype != 'mjpb') {   // the rest: lossless, so keys and alpha survive
 		NSMutableData *m = [NSMutableData dataWithLength:(size_t)w * h * 4];
 		uint32_t *o = m.mutableBytes;
