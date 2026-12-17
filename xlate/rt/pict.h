@@ -4,9 +4,9 @@
 #include "qd.h"
 
 typedef struct QDPict {
-	Port *shadow;     // what was drawn while recording
-	QRect frame;
-	uint32_t h;
+    Port *shadow; // what was drawn while recording
+    QRect frame;
+    uint32_t h;
 } QDPict;
 
 void pict_draw(Port *p, const uint8_t *data, uint32_t len, QRect dst);
